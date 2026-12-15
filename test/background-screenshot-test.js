@@ -65,10 +65,13 @@ function check(name, condition){assert(condition,name);passed++;console.log('PAS
  check('默认简短协议不要求步骤',last.messages[0].content.includes('brief explanation')&&!last.messages[0].content.includes('"steps"'));
  settings.screenshotSteps=true;
  const steps=['列出算式 2 + 2', '详细说明'.repeat(100)+'\n结果为 4'];
- reply={questions:[{question:'1. What is 2 + 2?',answer:'B. 4',steps},{question:'2. 3 + 2?',answer:'5',steps:['3 + 2 = 5']}]};
+ reply={questions:[{question:'1. What is 2 + 2?',answer:'B. 4',steps},{question:'2. Solve 2(x + 3) = x + 10',answer:'x = 4',steps:['2x + 6 = x + 10','2x − x = 10 − 6','x = 4','Check: 2(4 + 3) = 4 + 10 = 14']}]};
  const detailed=await send('MAS_SOLVE_SCREENSHOT',{dataUrl});
- check('步骤模式隔离简短缓存并请求完整解答',detailed.ok&&!detailed.cached&&calls===beforeSteps+1&&last.messages[0].content.includes('"steps"')&&!last.messages[0].content.includes('brief explanation')&&last.max_tokens>briefBudget);
- check('多题分别保留全部步骤及长文本',JSON.stringify(detailed.questions)===JSON.stringify(reply.questions));
+ check('步骤模式隔离简短缓存并请求分步解答',detailed.ok&&!detailed.cached&&calls===beforeSteps+1&&last.messages[0].content.includes('"steps"')&&!last.messages[0].content.includes('brief explanation')&&last.max_tokens>briefBudget);
+ const prompt=last.messages[0].content;
+ check('要求最简完整解法，步数按需决定',prompt.includes('shortest complete solution')&&prompt.includes('as many steps as needed')&&!prompt.includes('1-3'));
+ check('保留公式、代入和关键中间结果，覆盖所有空和小题',prompt.includes('formula, substitutions, key intermediate results')&&prompt.includes('cover every blank or subpart'));
+ check('多题分别保留超过三步的解答及长文本',JSON.stringify(detailed.questions)===JSON.stringify(reply.questions));
  const cached=await send('MAS_SOLVE_SCREENSHOT',{dataUrl});
  check('步骤模式可复用完整缓存',cached.cached&&calls===beforeSteps+1&&cached.questions[0].steps[1]===steps[1]);
  const brief=await send('MAS_SOLVE_SCREENSHOT',{dataUrl,screenshotSteps:false});

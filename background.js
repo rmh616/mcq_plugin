@@ -410,8 +410,9 @@ const screenshotSystemPrompt = showSteps => [
   'Read the visible questions in this browser screenshot and solve them in screen order.',
   showSteps
     ? 'Reply with ONLY JSON: {"questions":[{"question":"question number and identifying stem","answer":"final answer","steps":["first step","next step"]}],"reason":""}. ' +
-      'Give a complete worked solution for each question as a nonempty array of plain text steps, one per item, without numbering. ' +
-      'Show the relevant facts or formula, substitutions, intermediate calculations and units where applicable, and how they lead to the answer. Explain choice criteria and cover every blank or subpart.'
+      'Give the shortest complete solution for each question. Include every necessary step in order and cover every blank or subpart. Use as many steps as needed. ' +
+      'Show the applicable rule or formula, substitutions, key intermediate results and units where relevant. For choices, show why the selected options follow. ' +
+      'Use one concise plain-text item per step, without numbering. Prefer equations to prose when equally clear. Omit repeated explanations, restatements of the question and closing summaries.'
     : 'Reply with ONLY JSON: {"questions":[{"question":"question number and identifying stem","answer":"answer","reason":"brief explanation"}],"reason":""}.',
   'For question, transcribe the same visible wording consistently; preserve the question number and given values or option text that distinguish variants. Exclude clocks, stream counters, selection state and your explanation.',
   'Return at most 12 questions. For choice questions include the original option label(s) and answer text; for blanks give values in order.',
@@ -427,7 +428,7 @@ async function solveScreenshot(payload, sender) {
   if (!settings.apiKey) throw new Error('未配置 API Key');
   if (typeof payload?.dataUrl !== 'string' || !IMAGE_DATA.test(payload.dataUrl) || payload.dataUrl.length * 3 / 4 > MAX_VISION_BYTES) throw new Error('截图编码无效或超过8MB');
   const showSteps = payload.screenshotSteps ?? settings.screenshotSteps;
-  const cacheKey = (showSteps ? 'mcq:screenshot:steps-v1:' : 'mcq:screenshot:v2:') +
+  const cacheKey = (showSteps ? 'mcq:screenshot:steps-v3:' : 'mcq:screenshot:v2:') +
     await visionDigest([settings.baseUrl, settings.model, settings.extraPrompt, payload.dataUrl]);
   if (settings.useCache) {
     const got = await chrome.storage.local.get(cacheKey);
