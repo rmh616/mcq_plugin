@@ -1,0 +1,107 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>McGraw matching regression</title>
+<link rel="stylesheet" href="../content/overlay.css">
+<style>body{font:14px sans-serif;margin:24px}awd-probe,awd-navigation-bar,awd-question-button-bar,awd-confidence-buttons{display:block}.match-row{display:flex;gap:20px;margin:12px}.match-prompt{width:110px}.droppableContainer{min-height:50px;min-width:300px;padding:6px;border:1px solid #aaa}.draggableItem{padding:8px;border:1px solid #ccc}.pass{color:green}.fail{color:red}._visuallyHidden{display:none}</style>
+<div id="verdict">Running…</div><pre id="out"></pre><main id="page"></main>
+<script>
+const listeners=[],requests=[],dragEvents=[],settings={apiKey:'fake',mode:'highlight',actionDelay:0,submitDelay:0,pageTimeout:1800,concurrency:4,maxRounds:1};
+const targets=['A flipped coin is "heads".','A month from the year having exactly 30 days.','You will sleep tonight.',"You'll win the Lottery."];
+let fixture,submits=0,nexts=0,replyMode='normal',behavior='normal',heldReply=null;
+window.chrome={storage:{local:{get:async()=>({mcqSettings:settings})}},runtime:{onMessage:{addListener:fn=>listeners.push(fn)},sendMessage(msg,cb){
+ let reply={ok:true};if(msg.type==='MCQ_SESSION_GET')reply={session:null};
+ if(msg.type==='MCQ_SOLVE'){
+  requests.push(msg.payload);const row=Number(msg.payload.stem.match(/Match ONLY row (\d+)/)?.[1])-1;
+  const answer=msg.payload.options.find(o=>o.text===targets[replyMode==='duplicate'?0:row]);
+  reply={ok:true,letters:replyMode==='multiple'?['A','B']:[answer?.letter||'Z'],confidence:1};
+  if(replyMode==='held'){heldReply=()=>cb?.(reply);return;}
+ }
+ if(msg.type==='MAS_HIGHLIGHTS_SET')listeners.forEach(fn=>fn({type:'MAS_HIGHLIGHTS',payload:msg.payload},{},()=>{}));
+ cb?.(reply);return Promise.resolve(reply);
+}}};
+const send=type=>new Promise(resolve=>listeners[0]({type},{},resolve)),sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const page=document.getElementById('page'),rows=()=>[...page.querySelectorAll('.match-row')],tiles=()=>[...page.querySelectorAll('.draggableItem')];
+const placed=()=>rows().map(row=>row.querySelector('.droppableContainer .dragItemContent')?.textContent.trim()||'');
+const medium=()=>page.querySelector('[data-automation-id="confidence-buttons--medium_confidence"]');
+function render(){
+ page.innerHTML=fixture;let draggedKey=null,transfer=null;
+ const group=page.querySelector('.matching-component');
+ group.addEventListener('dragstart',event=>{
+  const tile=event.target.closest('.draggableItem');if(!tile)return;
+  dragEvents.push('dragstart');draggedKey=tile.dataset.itemKey;transfer=event.dataTransfer;
+  transfer.setData('application/x-local-drag',draggedKey);
+  if(behavior==='cancel-start')event.preventDefault();
+  if(behavior==='esc')setTimeout(()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})),10);
+  if(behavior==='mid-drag')group.querySelector('.prompt p').textContent+=' Changed while dragging.';
+ });
+ group.addEventListener('dragover',event=>{dragEvents.push('dragover');event.preventDefault()});
+ group.addEventListener('dragend',()=>{dragEvents.push('dragend');draggedKey=null});
+ group.addEventListener('drop',event=>{
+  dragEvents.push('drop');event.preventDefault();
+  const zone=event.target.closest('.match-row .droppableContainer');
+  if(!zone||behavior==='reject'||event.dataTransfer!==transfer||transfer.getData('application/x-local-drag')!==draggedKey)return;
+  const tile=tiles().find(tile=>tile.dataset.itemKey===draggedKey),bank=group.querySelector('.choices-container > .droppableContainer');
+  zone.querySelectorAll('.draggableItem').forEach(old=>bank.append(old));
+  zone.append(tile);
+  // Model a framework rerender: original tile references are deliberately invalidated.
+  tiles().forEach(item=>item.replaceWith(item.cloneNode(true)));
+  if(placed().every(Boolean)){
+   medium().disabled=false;
+   if(behavior==='clear-earlier')rows()[0].querySelectorAll('.draggableItem').forEach(item=>bank.append(item));
+  }
+ });
+ medium().onclick=()=>{
+  submits++;
+  page.querySelector('aa-air-item').classList.replace('awd-probe-mode-testing','awd-probe-mode-studentReview');
+  group.classList.remove('-testing');tiles().forEach(tile=>tile.draggable=false);
+  const bar=page.querySelector('awd-question-button-bar');bar.innerHTML='<awd-next-button><button class="next-button" data-automation-id="next-button">Next Question</button></awd-next-button>';
+  bar.querySelector('button').onclick=()=>{nexts++;page.innerHTML='<fieldset><legend>Next local question after matching</legend><label><input type="radio" name="next">Yes</label><label><input type="radio" name="next">No</label></fieldset>'};
+ };
+}
+async function run(){await send('MCQ_START');await sleep(20);for(let i=0;i<130&&__MCQ_DEBUG__.state.running;i++)await sleep(50);if(__MCQ_DEBUG__.state.running)throw Error('Flow did not stop')}
+const key=type=>document.dispatchEvent(new KeyboardEvent(type,{key:'p',code:'KeyP',ctrlKey:true,altKey:true,bubbles:true,cancelable:true}));
+</script><script src="../content/detector.js"></script><script src="../content/solver.js"></script><script>
+(async()=>{
+ const checks=[],check=(name,ok)=>checks.push([name,!!ok]),D=__MCQ_DETECTOR__;
+ try{
+  fixture=await(await fetch('./mcgraw-matching-fixture.html')).text();render();
+  let qs=D.collect();
+  check('Actual attachment detects four complete matching rows',qs.length===4&&qs.every(q=>q.kind==='matching'&&q.answerDropZone&&!q.incomplete));
+  check('Exact probabilities and complete candidates are retained',qs.every((q,i)=>q.stem.endsWith(['.50','.33','.99','.000001'][i])&&q.options.length===4&&targets.every(t=>q.options.some(o=>o.text===t))));
+  check('Rows have distinct hashes and preserve full shared instruction',new Set(qs.map(q=>q.hash)).size===4&&qs.every(q=>q.stem.startsWith('Match the numerical probability on the left')));
+  const scan=await send('MCQ_SCAN');check('Scan reports four matching rows without acting',scan.count===4&&dragEvents.length===0&&placed().every(t=>!t));
+  await run();
+  check('Highlight requests exactly one independent answer per row',requests.length===4&&requests.every(r=>r.type==='single'&&r.options.length===4));
+  check('Highlight shows row-specific hints without moving tiles',rows().every((row,i)=>row.querySelector('.__mas_select_hint')?.textContent==='建议：'+targets[i])&&placed().every(t=>!t)&&submits===0&&medium().disabled);
+  key('keydown');await sleep(20);check('Shortcut reveals hints',rows().every(row=>getComputedStyle(row.querySelector('.__mas_select_hint')).display!=='none'));key('keyup');
+  check('Releasing shortcut hides hints',rows().every(row=>getComputedStyle(row.querySelector('.__mas_select_hint')).display==='none'));
+  render();settings.mode='select';const hashes=D.collect().map(q=>q.hash);await run();
+  check('Select mode moves all tiles through native drag handlers despite rerenders',placed().join('|')===targets.join('|')&&dragEvents.filter(e=>e==='drop').length===4);
+  check('Moving tiles preserves hashes and answer-letter mappings',D.collect().every((q,i)=>q.hash===hashes[i]));
+  check('All matches unlock Medium without submitting in select mode',!medium().disabled&&submits===0);
+  render();settings.mode='submit';await run();
+  check('Successful matching submits Medium then advances Next exactly once',submits===1&&nexts===1&&D.collect()[0]?.stem==='Next local question after matching');
+  check('Matching flow has no failed answers or timeouts',__MCQ_DEBUG__.state.stats.failed===0&&__MCQ_DEBUG__.state.stats.timeouts===0);
+  render();replyMode='duplicate';await run();check('Duplicate candidate assignments cannot submit',submits===1&&nexts===1);replyMode='normal';
+  render();replyMode='multiple';dragEvents.length=0;await run();check('Multiple answers for a single row never drag or submit',submits===1&&dragEvents.length===0&&__MCQ_DEBUG__.state.stats.failed===4);replyMode='normal';
+  render();behavior='reject';await run();check('Rejected site drops block submission',submits===1&&placed().every(t=>!t));behavior='normal';
+  render();behavior='cancel-start';dragEvents.length=0;await run();check('Cancelled dragstart never drops and cleans up drag state',!dragEvents.includes('drop')&&dragEvents.includes('dragend')&&submits===1);behavior='normal';
+  render();behavior='clear-earlier';await run();check('A later update clearing an earlier match blocks Medium',submits===1&&placed()[0]==='');behavior='normal';
+  render();behavior='esc';dragEvents.length=0;await run();await sleep(100);check('Esc during drag cancels pending drops and submission',!dragEvents.includes('drop')&&dragEvents.includes('dragend')&&submits===1);behavior='normal';
+  render();behavior='mid-drag';dragEvents.length=0;await run();check('Mid-drag stem changes prevent drop and submission',!dragEvents.includes('drop')&&submits===1);behavior='normal';
+  render();replyMode='held';dragEvents.length=0;await send('MCQ_START');await sleep(40);render();heldReply();await sleep(150);check('Late model response cannot act on replacement question controls',dragEvents.length===0&&submits===1&&!__MCQ_DEBUG__.state.running);replyMode='normal';
+  render();page.querySelector('.match-prompt-label').remove();check('Missing row label makes all rows incomplete',D.collect().every(q=>q.incomplete));
+  render();rows()[1].hidden=true;check('Hidden row blocks a partial question',D.collect().length===3&&D.collect().every(q=>q.incomplete));
+  render();tiles()[0].dataset.itemKey=tiles()[1].dataset.itemKey;check('Duplicate candidate keys are rejected',D.collect().every(q=>q.incomplete));
+  render();tiles()[0].querySelector('.dragItemContent').textContent='';check('Missing candidate text is rejected',D.collect().every(q=>q.incomplete));
+  render();rows()[2].querySelector('.droppableContainer').remove();check('Missing drop target blocks all rows',D.collect().every(q=>q.incomplete));
+  render();page.querySelector('aa-air-item').classList.replace('awd-probe-mode-testing','awd-probe-mode-studentReview');tiles().forEach(t=>t.draggable=false);
+  check('Feedback matching rows are scanable but never answerable',D.collect().length===0&&D.collect(document,{includeReadOnly:true}).length===4);
+  settings.mode='select';const before=requests.length;await run();check('Read-only feedback never requests answers or submits',requests.length===before&&submits===1);
+  render();dragEvents.length=0;document.dispatchEvent(new KeyboardEvent('keydown',{key:'w',code:'KeyW',altKey:true,shiftKey:true,bubbles:true}));await sleep(50);
+  check('One-pick shortcut skips native drag matching',dragEvents.length===0&&placed().every(t=>!t));
+ }catch(error){check('No exception: '+error.stack,false)}
+ document.getElementById('verdict').innerHTML=checks.map(([name,ok])=>'<div class="'+(ok?'pass':'fail')+'">'+(ok?'PASS':'FAIL')+' — '+name+'</div>').join('');
+ document.getElementById('out').textContent=JSON.stringify({checks,submits,nexts,requests:requests.length},null,2);window.__TEST_DONE__=true;
+})();
+</script></html>
+
+

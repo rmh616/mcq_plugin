@@ -1,0 +1,73 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>McGraw mathematical options regression</title>
+<link rel="stylesheet" href="../content/overlay.css">
+<style>body{font:14px/1.5 sans-serif;margin:24px}label,awd-probe,awd-navigation-bar,awd-confidence-buttons,awd-question-button-bar{display:block}._visuallyHidden,mjx-speech,mjx-assistive-mml{display:none}mjx-container,mjx-math,mjx-msup,mjx-mi,mjx-script,mjx-c{display:inline}mjx-script{vertical-align:super;font-size:smaller}.pass{color:green}.fail{color:red}</style>
+<div id="verdict">Running…</div><pre id="out"></pre><main id="page"></main><div id="math-lab"></div>
+<script>
+const listeners=[],requests=[],settings={apiKey:'fake',mode:'highlight',actionDelay:0,submitDelay:0,pageTimeout:1800,maxRounds:1};
+let fixture,submits=0,nexts=0,replyMode='normal';
+window.chrome={storage:{local:{get:async()=>({mcqSettings:settings})}},runtime:{onMessage:{addListener:fn=>listeners.push(fn)},sendMessage(msg,cb){
+ let reply={ok:true};if(msg.type==='MCQ_SESSION_GET')reply={session:null};
+ if(msg.type==='MCQ_SOLVE'){
+  requests.push(msg.payload);
+  const preserved=msg.payload.options[1].text==='m × n'&&msg.payload.options[3].text==='m^(n)';
+  // Fail closed on the original flattened request; never override an actual abstention.
+  reply=preserved&&replyMode!=='abstain'?{ok:true,letters:['B'],confidence:1,reason:'Local product rule stub'}:
+   {ok:false,code:'MODEL_ABSTAINED',error:'Model abstained: options were not uniquely supported'};
+  if(replyMode==='change'){page.querySelector('mjx-script mjx-c').textContent='k';}
+ }
+ cb?.(reply);return Promise.resolve(reply);
+}}};
+const page=document.getElementById('page'),send=type=>new Promise(resolve=>listeners[0]({type},{},resolve)),sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const inputs=()=>[...page.querySelectorAll('input[type="radio"]')],medium=()=>page.querySelector('[data-automation-id="confidence-buttons--medium_confidence"]');
+function render(){
+ page.innerHTML=fixture;
+ inputs().forEach(input=>input.addEventListener('change',()=>{medium().disabled=!inputs().some(el=>el.checked)}));
+ medium().onclick=()=>{
+  submits++;
+  page.querySelector('aa-air-item').classList.replace('awd-probe-mode-testing','awd-probe-mode-studentReview');
+  inputs().forEach(input=>input.disabled=true);
+  page.querySelector('awd-confidence-buttons').remove();
+  page.querySelector('awd-question-button-bar').innerHTML='<awd-next-button><button class="next-button">Next Question</button></awd-next-button>';
+  page.querySelector('awd-next-button button').onclick=()=>{nexts++;page.innerHTML='<fieldset><legend>Next local question after the product rule</legend><label><input type="radio" name="after">Yes</label><label><input type="radio" name="after">No</label></fieldset>'};
+ };
+}
+async function run(){await send('MCQ_START');await sleep(20);for(let i=0;i<120&&__MCQ_DEBUG__.state.running;i++)await sleep(50);if(__MCQ_DEBUG__.state.running)throw Error('Flow did not stop')}
+</script><script src="../content/detector.js"></script><script src="../content/solver.js"></script><script>
+(async()=>{
+ const checks=[],check=(name,ok)=>checks.push([name,!!ok]),D=__MCQ_DETECTOR__,lab=document.getElementById('math-lab');
+ const read=html=>{lab.innerHTML=html;return D.text(lab)};
+ try{
+  fixture=await(await fetch('./mcgraw-math-choice-fixture.html')).text();render();
+  const before=page.innerHTML,qs=D.collect(),q=qs[0];
+  check('Saved attachment yields one complete single-choice question',qs.length===1&&q.type==='single'&&q.options.length===4&&!q.incomplete);
+  check('All four formulas retain exact distinct meanings',q.options.map(o=>o.text).join('|')==='m + n|m × n|m (n − 1)|m^(n)');
+  check('Full two-part question and original option letters are retained',q.stem.startsWith('If there are m ways')&&q.stem.endsWith('how many different toys can there be?')&&q.options.map(o=>o.letter).join('')==='ABCD');
+  check('Visible math is not replaced by inaccurate speech labels',!q.options[3].text.includes('meters')&&!q.options[3].text.includes('power'));
+  check('Extraction never changes the live MathJax markup or attributes',page.innerHTML===before&&!!page.querySelector('mjx-math[aria-hidden="true"]'));
+  const originalHash=q.hash;page.querySelector('mjx-script mjx-c').textContent='k';
+  check('Changing only an exponent invalidates the question hash',D.collect()[0].hash!==originalHash&&D.collect()[0].options[3].text==='m^(k)');render();
+  const scan=await send('MCQ_SCAN');check('Scan shows the exponent and never selects or submits',scan.count===1&&inputs().every(i=>!i.checked)&&submits===0&&document.getElementById('__mcq_panel_host').shadowRoot.getElementById('log').textContent.includes('m^(n)'));
+  await run();
+  check('Model payload distinguishes multiplication from exponentiation',requests.length===1&&requests[0].options[1].text==='m × n'&&requests[0].options[3].text==='m^(n)');
+  check('Highlight recommends B without selecting or submitting',inputs()[1].closest('label').classList.contains('__mcq_pick')&&inputs().every(i=>!i.checked)&&submits===0);
+  render();settings.mode='select';await run();
+  check('Select mode selects B exclusively and unlocks Medium',inputs().map(i=>i.checked).join(',')==='false,true,false,false'&&!medium().disabled&&submits===0);
+  render();settings.mode='submit';await run();
+  check('Product-rule answer continues through Medium and feedback Next',submits===1&&nexts===1&&D.collect()[0]?.stem==='Next local question after the product rule');
+  check('Mathematical choice flow has no failures or timeouts',__MCQ_DEBUG__.state.stats.failed===0&&__MCQ_DEBUG__.state.stats.timeouts===0);
+  render();replyMode='abstain';await run();check('Real model abstention still blocks selection and submission',inputs().every(i=>!i.checked)&&medium().disabled&&submits===1&&nexts===1);replyMode='normal';
+  render();replyMode='change';await run();check('Exponent changing during the request discards the stale answer',inputs().every(i=>!i.checked)&&submits===1&&!__MCQ_DEBUG__.state.running);replyMode='normal';
+  check('HTML superscripts preserve exponent grouping',read('x<sup>n + 1</sup> + m × n')==='x^(n + 1) + m × n');
+  check('HTML subscripts remain distinct from products',read('a<sub>i</sub> + ai')==='a_(i) + ai');
+  check('Nested powers preserve their bases',read('<math><msup><msup><mi>x</mi><mn>2</mn></msup><mn>3</mn></msup></math>')==='(x^(2))^(3)');
+  check('MathML subscript and superscript are both retained',read('<math><msubsup><mi>x</mi><mi>i</mi><mn>2</mn></msubsup></math>')==='x_(i)^(2)');
+  check('Fractions preserve numerator and denominator grouping',read('<math><mfrac><mrow><mi>m</mi><mo>+</mo><mn>1</mn></mrow><mi>n</mi></mfrac></math>')==='(m+1)/(n)');
+  check('Square roots remain distinct from their contents',read('<math><msqrt><mi>x</mi><mo>+</mo><mn>1</mn></msqrt></math>')==='sqrt(x+1)');
+  check('CHTML glyph-only power is readable without pseudo-element text',read('<mjx-container><mjx-math aria-hidden="true"><mjx-msup><mjx-mi><mjx-c class="mjx-c6D"></mjx-c></mjx-mi><mjx-script><mjx-mi><mjx-c class="mjx-c6E"></mjx-c></mjx-mi></mjx-script></mjx-msup></mjx-math></mjx-container>')==='m^(n)');
+  check('Hidden alternative text and duplicate assistive MathML are excluded',read('m<sup>n</sup><span style="display:none">wrong answer</span><mjx-assistive-mml><math><mi>mn</mi></math></mjx-assistive-mml>')==='m^(n)');
+  check('Ordinary text and inline words are unchanged',read('If there are <em>m</em> colors and <em>n</em> sizes, count both.')==='If there are m colors and n sizes, count both.');
+ }catch(error){check('No exception: '+error.stack,false)}
+ document.getElementById('verdict').innerHTML=checks.map(([name,ok])=>'<div class="'+(ok?'pass':'fail')+'">'+(ok?'PASS':'FAIL')+' — '+name+'</div>').join('');
+ document.getElementById('out').textContent=JSON.stringify({checks,requests:requests.length,submits,nexts},null,2);window.__TEST_DONE__=true;
+})();
+</script></html>

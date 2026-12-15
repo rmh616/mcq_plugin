@@ -1,0 +1,70 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Actual McGraw studentReview feedback</title>
+<style>body{font:14px sans-serif;margin:24px}label{display:block}awd-probe,awd-navigation-bar,awd-question-button-bar,awd-next-button,awd-confidence-buttons{display:block}.sr-only,.visually-hidden,._visuallyHidden{display:none}.pass{color:green}.fail{color:red}</style>
+<div id="verdict">运行中…</div><pre id="out"></pre><main id="page"></main>
+<script>
+const listeners=[],requests=[],clicks=[];
+const settings={apiKey:'fake',mode:'submit',actionDelay:5,submitDelay:5,pageTimeout:1800,maxRounds:1};
+window.chrome={storage:{local:{get:async()=>({mcqSettings:settings})}},runtime:{onMessage:{addListener:fn=>listeners.push(fn)},sendMessage(msg,cb){
+ let result={ok:true};if(msg.type==='MCQ_SESSION_GET')result={session:null};
+ if(msg.type==='MCQ_SOLVE'){requests.push(msg.payload);result={ok:true,letters:['A','D'],confidence:1};}
+ cb?.(result);return Promise.resolve(result);
+}}};
+const send=type=>listeners.forEach(fn=>fn({type},{},()=>{})),sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function stopped(){await sleep(30);for(let i=0;i<120&&__MCQ_DEBUG__.state.running;i++)await sleep(100);if(__MCQ_DEBUG__.state.running)throw Error('Flow timeout');}
+</script><script src="../content/detector.js"></script><script src="../content/solver.js"></script><script>
+(async()=>{
+ const checks=[],check=(name,ok)=>checks.push([name,!!ok]),page=document.getElementById('page'),debug=__MCQ_DEBUG__,D=__MCQ_DETECTOR__;
+ try{
+  const feedback=await(await fetch('./mcgraw-answer-correct-fixture.html')).text();
+  const question=await(await fetch('./mcgraw-current-question-fixture.html')).text();
+  const field=await(await fetch('./mcgraw-fill-blank-fixture.html')).text();
+  const next=()=>page.querySelector('awd-next-button button.next-button');
+  function newQuestion(){page.innerHTML='<fieldset><legend>New question after actual feedback</legend><label><input type="radio" name="after">Yes</label><label><input type="radio" name="after">No</label></fieldset>';}
+  function renderFeedback(callback=newQuestion){page.innerHTML=feedback;next().onclick=()=>{clicks.push('next');callback();};}
+  renderFeedback();
+  const inputs=[...page.querySelectorAll('input')],readonly=D.collect(document,{includeReadOnly:true});
+  check('真实附件是studentReview反馈',!!page.querySelector('aa-air-item.awd-probe-mode-studentReview.correct')&&page.textContent.includes('Correct Answer'));
+  check('附件四个选项禁用且保留原选中状态',inputs.length===4&&inputs.every(input=>input.disabled)&&inputs.map(input=>input.checked).join(',')==='true,false,false,true');
+  check('反馈可只读扫描而不加入作答队列',readonly.length===1&&readonly[0].readOnly&&D.collect().length===0);
+  check('实际底部Next Question可定位',debug.findAdvanceButton(null,{excludeChrome:true})?.el===next());
+  debug.state.running=true;const clicked=document.createElement('button');
+  const progress=await debug.waitForProgress(readonly[0].container,clicked,1200);debug.state.running=false;
+  check('studentReview反馈不提前返回complete',progress.kind==='changed'&&progress.button?.el===next());
+  check('反馈等待不修改答案或禁用状态',inputs.every(input=>input.disabled)&&inputs.map(input=>input.checked).join(',')==='true,false,false,true');
+  renderFeedback(()=>{page.innerHTML=field;});requests.length=0;clicks.length=0;settings.mode='submit';send('MCQ_START');await stopped();
+  check('从真实反馈页开始会点击Next',clicks.join(',')==='next');
+  check('反馈不重新请求模型或重新作答',requests.length===0);
+  check('下一页已到填空题',D.collect()[0]?.type==='text'&&D.collect()[0]?.answerInputs.length===1);
+  // Delayed Next must not turn the feedback into a terminal page.
+  renderFeedback();const component=next().parentElement;component.remove();clicks.length=0;requests.length=0;
+  setTimeout(()=>{const bar=page.querySelector('awd-question-button-bar');if(bar){bar.prepend(component);next().onclick=()=>{clicks.push('next');newQuestion();};}},450);
+  send('MCQ_START');await stopped();
+  check('studentReview先出现而Next延后时仍继续',clicks.join(',')==='next'&&requests.length===0&&D.collect()[0]?.stem==='New question after actual feedback');
+  renderFeedback();next().disabled=true;const waitingNext=next();clicks.length=0;requests.length=0;
+  setTimeout(()=>waitingNext.disabled=false,350);send('MCQ_START');await stopped();
+  check('真实反馈Next禁用时等站点解锁再点击一次',clicks.join(',')==='next'&&requests.length===0);
+  renderFeedback();next().parentElement.remove();clicks.length=0;requests.length=0;
+  setTimeout(()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})),250);send('MCQ_START');await stopped();
+  check('等待反馈Next期间Esc可取消且不作答',clicks.length===0&&requests.length===0&&!debug.state.running);
+  renderFeedback();page.querySelector('aa-air-item').classList.replace('correct','incorrect');clicks.length=0;requests.length=0;send('MCQ_START');await stopped();
+  check('错误反馈变体同样继续Next且不重新作答',clicks.join(',')==='next'&&requests.length===0);
+  // Full submission must transition through the actual captured review DOM.
+  page.innerHTML=question;debug.state.done.clear();requests.length=0;clicks.length=0;
+  page.querySelectorAll('input').forEach(input=>input.addEventListener('change',()=>page.querySelectorAll('.btn-confidence').forEach(button=>button.disabled=false)));
+  page.querySelector('[data-automation-id="confidence-buttons--medium_confidence"]').onclick=()=>{clicks.push('medium');renderFeedback();};
+  send('MCQ_START');await stopped();
+  check('Medium→真实studentReview→Next连续推进',clicks.join(',')==='medium,next'&&requests.length===1);
+  check('实际反馈流程无超时或答题失败',debug.state.stats.timeouts===0&&debug.state.stats.failed===0);
+  for(const mode of ['highlight','select']){
+   renderFeedback();requests.length=0;clicks.length=0;settings.mode=mode;send('MCQ_START');await stopped();
+   check(mode+'模式不点击反馈Next',clicks.length===0&&requests.length===0);
+  }
+  settings.mode='submit';renderFeedback();page.querySelector('awd-question-button-bar').remove();requests.length=0;clicks.length=0;send('MCQ_START');await stopped();
+  check('缺少题目按钮栏的真实只读结果仍停止',requests.length===0&&clicks.length===0&&!debug.state.running);
+  renderFeedback();const complete=next();complete.textContent='Complete Assignment';requests.length=0;clicks.length=0;send('MCQ_START');await stopped();
+  check('不点击整份作业Complete Assignment',requests.length===0&&clicks.length===0);
+ }catch(error){checks.push(['异常：'+error.stack,false]);}
+ send('MCQ_STOP');document.getElementById('verdict').innerHTML=checks.map(([name,ok])=>'<div class="'+(ok?'pass':'fail')+'">'+(ok?'PASS':'FAIL')+' — '+name+'</div>').join('');
+ document.getElementById('out').textContent=JSON.stringify({failed:checks.filter(x=>!x[1]),clicks,requests:requests.length,stats:debug.state.stats},null,2);window.__TEST_DONE__=true;
+})();
+</script></html>

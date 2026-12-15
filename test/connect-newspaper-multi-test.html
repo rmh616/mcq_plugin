@@ -1,0 +1,71 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Connect newspaper checkbox chart and stale frame queue</title>
+<link rel="stylesheet" href="../content/overlay.css"><style>iframe{display:block;width:600px;height:90px}label{display:block}.pass{color:green}.fail{color:red}</style>
+<header><button id="handIn">Submit</button><button id="checkWork">Check my work</button></header><div id="page"></div>
+<footer role="navigation"><button class="footer__link--next">Next</button></footer><div id="verdict">Running</div><pre id="out"></pre>
+<script>
+const listeners=[],requests=[],edits=[],settings={apiKey:'fake',mode:'highlight',actionDelay:5,submitDelay:5,maxRounds:1,pageTimeout:1200,concurrency:3};
+let next=0,handIns=0,checksClicked=0,pendingOld=null,rejectC=false,cancelOnB=false,holdMulti=false,pendingMulti=null,changeBeforeNext=false;
+window.chrome={storage:{local:{get:async()=>({mcqSettings:settings})}},runtime:{onMessage:{addListener:fn=>listeners.push(fn)},sendMessage(msg,cb){
+ let result={ok:true};if(msg.type==='MCQ_SESSION_GET')result={session:null};
+ if(msg.type==='MCQ_SOLVE'){
+  requests.push(msg.payload);
+  if(msg.payload.type==='numeric'){pendingOld=()=>cb?.({ok:true,value:'30',confidence:1});return;}
+  result=msg.payload.type==='multi'&&msg.payload.stem.includes('daily newspapers')&&msg.payload.images?.[0]?.dataUrl?{ok:true,letters:['B','C','E'],confidence:0.99}:{ok:false,error:'Missing full multi-select chart question'};
+  if(holdMulti){pendingMulti=()=>cb?.(result);return;}
+ }
+ if(cb)cb(result);return Promise.resolve(result);
+}}};
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),send=type=>new Promise(resolve=>listeners[0]({type},{},resolve));
+async function waitStopped(){await sleep(30);for(let i=0;i<200&&__MCQ_DEBUG__.state.running;i++)await sleep(30);if(__MCQ_DEBUG__.state.running)throw Error('Flow did not stop');}
+async function run(){await send('MCQ_START');await waitStopped();}
+</script><script src="../content/detector.js"></script><script src="../content/vision.js"></script><script src="../content/solver.js"></script><script>
+(async()=>{
+ const checks=[],check=(name,ok)=>checks.push([name,!!ok]),D=__MCQ_DETECTOR__,debug=__MCQ_DEBUG__,page=document.getElementById('page');
+ try{
+  const fixture=await(await fetch('./connect-newspaper-fixture.html')).text();
+  const render=async()=>{page.innerHTML=fixture;await page.querySelector('img').decode();rejectC=false;cancelOnB=false;changeBeforeNext=false;
+   page.querySelectorAll('input').forEach((input,index)=>{input.closest('li.answer-wrap--cata').onclick=()=>{if(rejectC&&index===2)return;setChoice(input,!input.checked);if(cancelOnB&&index===1)document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true}));if(changeBeforeNext&&index===4)setTimeout(()=>setChoice(page.querySelector('input'),true),80);};});};
+  const setChoice=(input,checked)=>{input.checked=checked;const state=input.closest('li.answer-wrap--cata').querySelector('.answer__span--cata');state.classList.toggle('is-checked',checked);state.classList.toggle('not-selected',!checked);};
+  document.getElementById('handIn').onclick=()=>handIns++;document.getElementById('checkWork').onclick=()=>checksClicked++;
+  document.querySelector('.footer__link--next').onclick=()=>{next++;page.innerHTML='<fieldset><legend>New question after newspaper choices</legend><label><input type="radio" name="fresh">Yes</label><label><input type="radio" name="fresh">No</label></fieldset>';};
+  // A question changes while a numeric model call in the preceding iframe batch is pending.
+  page.innerHTML='<div class="worksheet__main"><p>Doctor’s Care clinics. Number of patients per day.</p><iframe class="external" title="Assessment Tool iFrame" src="./connect-classes-fixture.html?first"></iframe><iframe class="external" title="Assessment Tool iFrame" src="./connect-classes-fixture.html?second"></iframe></div>';
+  const frames=[...page.querySelectorAll('iframe')];await Promise.all(frames.map(frame=>new Promise(resolve=>frame.onload=resolve)));
+  for(const [index,frame] of frames.entries()){const doc=frame.contentDocument;doc.querySelector('td.rowHeader').textContent=index===0?'Aynor:':'Conway:';const cell=doc.querySelector('td.responseCell');cell.onmousedown=()=>cell.classList.add('jSheetCellActive');cell.ondblclick=()=>edits.push('old numeric');}
+  settings.mode='submit';await send('MCQ_START');for(let i=0;i<80&&!pendingOld;i++)await sleep(20);
+  check('旧页同源iframe批次已经发出首个数字请求',!!pendingOld&&requests.length===1);
+  await render();pendingOld();await waitStopped();
+  check('换题后的旧数字回复不填写或继续请求旧队列',edits.length===0&&requests.length===1&&debug.state.stats.answered===0&&next===0);
+  page.innerHTML='<div class="worksheet__main"><p>Doctor’s Care clinics. Number of patients per day.</p><iframe class="external" title="Assessment Tool iFrame" src="./connect-classes-fixture.html?late"></iframe></div>';
+  const lateFrame=page.querySelector('iframe');await new Promise(resolve=>lateFrame.onload=resolve);lateFrame.contentDocument.querySelector('td.rowHeader').textContent='Aynor:';
+  pendingOld=null;await send('MCQ_START');for(let i=0;i<80&&!pendingOld;i++)await sleep(20);const releaseOld=pendingOld;
+  await send('MCQ_STOP');await render();settings.mode='highlight';holdMulti=true;await send('MCQ_START');for(let i=0;i<80&&!pendingMulti;i++)await sleep(20);
+  releaseOld();await sleep(40);check('旧请求迟到不会停止新启动的当前多选流程',!!pendingMulti&&debug.state.running&&edits.length===0);
+  pendingMulti();holdMulti=false;await waitStopped();
+  check('新流程仍能独立完成当前多选高亮',debug.state.stats.answered===1&&debug.state.stats.failed===0&&!page.querySelector('input:checked'));
+  await send('MCQ_SCAN');let qs=D.collect(),q=qs[0];
+  check('附件识别为一道六选项多选题',qs.length===1&&q.type==='multi'&&q.options.length===6);
+  check('完整题干及全选要求来自相邻question-wrap',q.stem.includes('daily newspapers published in each state')&&q.stem.includes('Select all that apply')&&q.stem!=='Check All That Apply'&&q.connectChoicePrompt===page.querySelector('.question-wrap'));
+  check('原始箱线图作为题图关联而非丢失',q.visuals.length===1&&q.visuals[0].element===page.querySelector('.question-wrap img')&&q.visuals[0].label==='Question image');
+  check('六个选项无重复朗读文字',q.options[0].text==='The mean is 25 and the lower and upper quartiles are 10 and 40.'&&q.options[5].text==='The distribution is negatively skewed.');
+  check('Next优先且排除整份Submit与Check my work',debug.findAdvanceButton(null)?.el===document.querySelector('.footer__link--next')&&debug.findAdvanceButton(null,{excludeChrome:true})?.el===document.querySelector('.footer__link--next'));
+  const hash=q.hash;settings.mode='highlight';await run();
+  check('高亮向模型发送multi六选项及题图',requests.at(-1).type==='multi'&&requests.at(-1).options.length===6&&requests.at(-1).images[0].dataUrl.length>1000&&debug.state.stats.answered===1);
+  check('高亮不勾选不提交且不污染hash',!page.querySelector('input:checked')&&next===0&&handIns===0&&checksClicked===0&&D.collect()[0].hash===hash);
+  settings.mode='select';const inputs=[...page.querySelectorAll('input')];setChoice(inputs[0],true);setChoice(inputs[5],true);await run();
+  check('自动选中BCE并移除原来误勾的AF',D.collect()[0].options.filter(o=>o.input.checked).map(o=>o.letter).join('')==='BCE'&&next===0&&handIns===0);
+  await render();settings.mode='submit';rejectC=true;await run();
+  check('站点拒绝某个正确选项时阻止Next',next===0&&!page.querySelectorAll('input')[2].checked);
+  await render();changeBeforeNext=true;settings.submitDelay=250;await run();settings.submitDelay=5;
+  check('翻页等待期间误勾额外选项时阻止Next',next===0&&page.querySelector('input').checked);
+  await render();cancelOnB=true;await run();cancelOnB=false;
+  check('选择期间Esc不会继续勾后面的选项或翻页',!debug.state.running&&[...page.querySelectorAll('input:checked')].length<=1&&next===0);
+  await render();page.querySelector('.question-wrap').remove();const before=requests.length;await run();
+  check('缺少对应题干时不借其它文字或漏图求解',D.collect()[0].incomplete&&requests.length===before&&next===0);
+  await render();await run();
+  check('全部目标勾选验证后仅Next一次',next===1&&handIns===0&&checksClicked===0&&debug.state.stats.answered===1&&debug.state.stats.failed===0);
+ }catch(error){check('异常：'+error.stack,false);debug.state.running=false;}
+ document.getElementById('verdict').innerHTML=checks.map(([name,ok])=>'<div class="'+(ok?'pass':'fail')+'">'+(ok?'PASS':'FAIL')+' — '+name+'</div>').join('');
+ document.getElementById('out').textContent=JSON.stringify({checks,next,edits,requests:requests.map(q=>({type:q.type,stem:q.stem}))},null,2);window.__TEST_DONE__=true;
+})();
+</script></html>

@@ -8,6 +8,8 @@ const DEFAULTS = {
   pageTimeout: 8000,
   maxRounds: 50,
   concurrency: 2,
+  screenshotInterval: 5000,
+  screenshotSteps: false,
   useCache: true,
   extraPrompt: ''
 };
@@ -22,6 +24,8 @@ const FIELDS = {
   pageTimeout: 'number',
   maxRounds: 'number',
   concurrency: 'number',
+  screenshotInterval: 'number',
+  screenshotSteps: 'checked',
   useCache: 'checked',
   extraPrompt: 'value'
 };
@@ -42,6 +46,11 @@ async function load() {
     if (kind === 'checked') el.checked = !!s[key];
     else el.value = s[key];
   }
+  updateScreenshotSettings();
+}
+
+function updateScreenshotSettings() {
+  $('screenshotSettings').hidden = $('mode').value !== 'screenshot';
 }
 
 async function save() {
@@ -54,12 +63,16 @@ async function save() {
   }
   if (!s.baseUrl) s.baseUrl = DEFAULTS.baseUrl;
   if (!s.model) s.model = DEFAULTS.model;
+  s.screenshotInterval = Math.min(60000, Math.max(2000, s.screenshotInterval));
   await chrome.storage.local.set({ mcqSettings: s });
   return s;
 }
 
 for (const key of Object.keys(FIELDS)) {
-  $(key).addEventListener('change', () => save());
+  $(key).addEventListener('change', () => {
+    if (key === 'mode') updateScreenshotSettings();
+    save();
+  });
 }
 
 async function activeTab() {

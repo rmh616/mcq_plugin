@@ -1,0 +1,81 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Connect aquarium: explicit events and swapped saved values</title>
+<link rel="stylesheet" href="../content/overlay.css"><style>iframe{display:block}.pass{color:green}.fail{color:red}</style>
+<header><button id="handIn">Submit</button></header><main id="worksheet"></main><footer><button class="footer__link--next">Next</button></footer><div id="verdict">Running…</div><pre id="out"></pre>
+<script>
+const listeners=[],values={},requests=[],saved=[];
+const settings={apiKey:'fake',model:'test',baseUrl:'https://api.example.invalid',mode:'highlight',useCache:true,actionDelay:0,submitDelay:0,maxRounds:1,pageTimeout:1500};
+const storage={async get(key){return key==='mcqSettings'?{mcqSettings:settings}:{[key]:values[key]};},async set(data){Object.assign(values,data);},async remove(key){delete values[key];}};
+const sender={tab:{id:3},frameId:0,url:location.href};
+let fixture,frames=[],cells=[],edits=0,nexts=0,handIns=0,mode='normal',saveMode='normal';
+const fish=[{green:true,male:false,count:44},{green:true,male:true,count:36},{green:false,male:false,count:36},{green:false,male:true,count:24}];
+const events=[f=>f.green,f=>f.male,f=>f.green&&f.male,f=>f.green||f.male];
+const expected=events.map(predicate=>(fish.filter(predicate).reduce((n,f)=>n+f.count,0)/fish.reduce((n,f)=>n+f.count,0)).toFixed(3));
+window.chrome={storage:{local:storage,session:storage},runtime:{onInstalled:{addListener(){}},onMessage:{addListener:fn=>listeners.push(fn)},sendMessage(msg,cb){
+ for(const fn of listeners)if(fn(msg,sender,reply=>cb?.(reply))===true)return;cb?.({ok:true});
+}},tabs:{onRemoved:{addListener(){}}}};
+const nativeFetch=fetch.bind(window);
+window.fetch=async(url,options)=>{
+ if(!String(url).endsWith('/chat/completions'))return nativeFetch(url,options);
+ const request=JSON.parse(options.body);requests.push(request);
+ const text=request.messages[1].content,local=text.split('\nTarget subquestion: ')[1]?.split('\nAnswer only this target subquestion')[0]||'';
+ const index=local.includes('either a male or a green')?3:local.includes('a male green')?2:local.includes('fish is male')?1:local.includes('is a green swordtail')?0:-1;
+ const result=index<0||mode==='abstain'&&index===1?{value:null,confidence:0.99,reason:'Local abstention: no supported target answer.'}:
+  {value:expected[index],confidence:1,reason:'Local reply for the explicit event, not the table label.'};
+ if(mode==='change-target'){document.querySelectorAll('.worksheet__main li')[0].querySelector('p').textContent+=' Changed during request.';mode='normal';}
+ return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify(result)},finish_reason:'stop'}]})};
+};
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),send=type=>new Promise(resolve=>listeners.at(-1)({type},{},resolve));
+async function run(){await send('MCQ_START');await sleep(20);for(let i=0;i<160&&__MCQ_DEBUG__.state.running;i++)await sleep(50);if(__MCQ_DEBUG__.state.running)throw Error('Flow did not stop')}
+async function render(){
+ const host=document.getElementById('worksheet');host.innerHTML=fixture;frames=[...host.querySelectorAll('iframe')];
+ await Promise.all(frames.map(frame=>frame.contentDocument?.querySelector('td.responseCell')?null:new Promise(resolve=>frame.onload=resolve)));
+ cells=frames.map(frame=>frame.contentDocument.querySelector('td.responseCell'));requests.length=0;saved.length=0;edits=0;
+ cells.forEach((cell,index)=>{
+  cell.onmousedown=()=>cell.classList.add('jSheetCellActive');cell.ondblclick=()=>{
+   edits++;const doc=cell.ownerDocument,editor=doc.createElement('textarea');editor.className='jSheetInPlaceEdit';doc.body.append(editor);
+   editor.onkeydown=event=>{if(event.keyCode!==13)return;
+    if(saveMode!=='reject-intersection'||index!==2){cell.textContent=editor.value;saved.push([index,editor.value]);}
+    editor.remove();if(saveMode==='clear-intersection'&&index===3)cells[2].textContent='';
+   };
+  };
+ });
+ document.getElementById('handIn').onclick=()=>handIns++;
+ document.querySelector('.footer__link--next').onclick=()=>{nexts++;host.innerHTML='<fieldset><legend>Fresh question after aquarium</legend><label><input type="radio" name="after">Yes</label><label><input type="radio" name="after">No</label></fieldset>'};
+}
+</script><script src="../background.js"></script><script src="../content/detector.js"></script><script src="../content/solver.js"></script><script>
+(async()=>{
+ const checks=[],check=(name,ok)=>checks.push([name,!!ok]),D=__MCQ_DETECTOR__;
+ try{
+  fixture=await(await fetch('./connect-aquarium-worksheet-fixture.html')).text();await render();let qs=D.collect();
+  check('Real saved page detects four complete numeric fields',qs.length===4&&qs.every(q=>q.type==='numeric'&&!q.incomplete));
+  check('Actual swapped saved c/d values are present in the fixture',D.connectCellText(cells[2])==='0.743'&&D.connectCellText(cells[3])==='0.257');
+  check('Fish counts independently yield four distinct rounded results',expected.join(',')==='0.571,0.429,0.257,0.743');
+  check('All targets retain the full scenario and all four sex/color counts',qs.every(q=>['140 fish','44 female and 36 male','36 female and 24 male'].every(t=>q.stem.includes(t))));
+  check('Each local subquestion contains exactly one event and its rounding note',qs.every(q=>q.connectSubquestion.split('What is the probability').length===2&&q.connectSubquestion.includes('3 decimal places')));
+  check('Intersection and union map to their own real cells despite misleading label',qs[2].connectSubquestion.includes('a male green swordtail')&&!qs[2].connectSubquestion.includes('either')&&qs[3].connectSubquestion.includes('either a male or a green')&&qs[3].stem.endsWith('Match ONLY this row: Joint probability')&&qs.every((q,i)=>q.answerNumberCell===cells[i]));
+  check('Repeated Probability fields and Joint probability all have distinct hashes',new Set(qs.map(q=>q.hash)).size===4);
+  const hashes=qs.map(q=>q.hash);await send('MCQ_SCAN');check('Scan never changes the wrong saved values or opens editors',D.connectCellText(cells[2])==='0.743'&&D.connectCellText(cells[3])==='0.257'&&edits===0);
+  await run();
+  check('Actual model requests carry explicit target priority and event distinction',requests.length===4&&requests.every(request=>request.messages[0].content.includes('without replacing the requested event')&&request.messages[0].content.includes('both/and (intersection)')&&request.messages[1].content.includes('do not substitute a different event')));
+  check('Model receives c as intersection and d as union without rewriting site labels',requests[2].messages[1].content.includes('Target subquestion: What is the probability the selected fish is a male green swordtail?')&&requests[3].messages[1].content.includes('Target subquestion: What is the probability the selected fish is either a male or a green swordtail?')&&requests[3].messages[1].content.includes('Joint probability'));
+  check('Highlight suggestions follow explicit events without writing',cells.every((cell,i)=>cell.querySelector('.__mas_select_hint')?.textContent==='建议：'+String(Number(expected[i])))&&edits===0&&nexts===0);
+  check('Highlight hints do not affect event hashes',D.collect().every((q,i)=>q.hash===hashes[i]));
+  check('Four separate event answers are cached without collisions',Object.keys(values).filter(k=>k.startsWith('mcq:')).length===4);
+  await render();settings.mode='select';await run();
+  check('Select mode fills a/b and repairs both swapped c/d values',cells.every((cell,i)=>D.connectCellText(cell)===String(Number(expected[i])))&&saved.length===4&&edits===4);
+  check('Repairs go to the corresponding site editors in page order',saved.map(([i,value])=>i+':'+value).join(',')==='0:0.571,1:0.429,2:0.257,3:0.743'&&nexts===0&&handIns===0);
+  check('Cached results remain separate for each repeated label',requests.length===0&&__MCQ_DEBUG__.state.stats.failed===0);
+  await render();cells[2].textContent='0.257';cells[3].textContent='0.743';await run();
+  check('Already-correct c/d values are preserved without redundant editing',saved.map(([i])=>i).join(',')==='0,1'&&edits===2);
+  await render();settings.mode='submit';settings.useCache=false;mode='abstain';await run();
+  check('A real abstention still blocks Next and leaves its cell blank',nexts===0&&D.connectCellText(cells[1])===''&&__MCQ_DEBUG__.state.stats.failed===1);mode='normal';
+  await render();saveMode='reject-intersection';await run();check('Rejected intersection correction blocks Next',nexts===0&&D.connectCellText(cells[2])==='0.743'&&__MCQ_DEBUG__.state.stats.failed>0);saveMode='normal';
+  await render();saveMode='clear-intersection';await run();check('Cleared intersection before Next blocks navigation',nexts===0&&D.connectCellText(cells[2])==='');saveMode='normal';
+  await render();mode='change-target';await run();check('Subquestion changes discard stale replies before editing',edits===0&&nexts===0&&!__MCQ_DEBUG__.state.running);
+  await render();await run();check('Four verified event answers permit exactly one question Next',saved.length===4&&nexts===1&&handIns===0&&D.collect()[0]?.stem==='Fresh question after aquarium');
+  check('Successful corrected flow has no failures or timeouts',__MCQ_DEBUG__.state.stats.failed===0&&__MCQ_DEBUG__.state.stats.timeouts===0);
+ }catch(error){check('No exception: '+error.stack,false);__MCQ_DEBUG__.state.running=false;}
+ document.getElementById('verdict').innerHTML=checks.map(([name,ok])=>'<div class="'+(ok?'pass':'fail')+'">'+(ok?'PASS':'FAIL')+' — '+name+'</div>').join('');
+ document.getElementById('out').textContent=JSON.stringify({checks,expected,requests:requests.length,saved,edits,nexts,handIns},null,2);window.__TEST_DONE__=true;
+})();
+</script></html>

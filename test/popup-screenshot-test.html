@@ -1,0 +1,43 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Screenshot popup settings</title>
+<style>.pass{color:green}.fail{color:red}iframe{width:360px;height:1000px}</style>
+<div id="verdict">运行中…</div><pre id="out"></pre><iframe id="popup"></iframe>
+<script>
+(async()=>{
+ const checks=[],check=(name,ok)=>checks.push([name,!!ok]);
+ try{
+  const frame=document.getElementById('popup');
+  let html=await (await fetch('../popup/popup.html')).text();
+  html=html.replace('href="popup.css"','href="'+new URL('../popup/popup.css',location.href).href+'"')
+   .replace('src="popup.js"','src="'+new URL('../popup/popup.js',location.href).href+'"');
+  const mock=`<script>
+   window.saved={apiKey:'fake',mode:'submit'};window.sent=[];window.didClose=false;
+   window.close=()=>window.didClose=true;
+   window.chrome={storage:{local:{get:async()=>({mcqSettings:window.saved}),set:async v=>{window.saved=v.mcqSettings;}}},tabs:{query:async()=>[{id:1,url:'https://quiz.example/practice'}],sendMessage:async(id,msg)=>{window.sent.push(msg);return {ok:true};}}};
+  <`+'/script>';
+  html=html.replace('<head>','<head>'+mock);
+  const loaded=new Promise(resolve=>frame.onload=resolve);frame.srcdoc=html;await loaded;
+  const win=frame.contentWindow,doc=frame.contentDocument,$=id=>doc.getElementById(id),sleep=ms=>new Promise(r=>setTimeout(r,ms));
+  await sleep(20);
+  check('旧设置自动补齐默认截屏间隔',$('screenshotInterval').value==='5000');
+  check('旧设置默认不展示步骤',!$('screenshotSteps').checked&&!$('screenshotSteps').getClientRects().length);
+  check('普通模式隐藏截屏设置',win.getComputedStyle($('screenshotSettings')).display==='none');
+  $('mode').value='screenshot';$('mode').dispatchEvent(new win.Event('change'));await sleep(20);
+  check('选择截屏模式后显示设置并保存',win.getComputedStyle($('screenshotSettings')).display!=='none'&&win.saved.mode==='screenshot');
+  check('启动前说明发送可见画面及显示答案',$('screenshotSettings').textContent.includes('当前可见网页')&&$('screenshotSettings').textContent.includes('右下角'));
+  check('截屏模式显示步骤选项',$('screenshotSteps').getClientRects().length&&$('screenshotSteps').labels[0].textContent.includes('展示所有解题步骤'));
+  $('screenshotSteps').click();await sleep(20);
+  check('开启步骤后自动保存',win.saved.screenshotSteps===true);
+  $('screenshotSteps').checked=false;await win.load();
+  check('重新加载设置后仍勾选步骤',$('screenshotSteps').checked);
+  $('screenshotSteps').click();await sleep(20);
+  check('关闭步骤后保存简短模式',win.saved.screenshotSteps===false);
+  $('screenshotInterval').value='1';$('screenshotInterval').dispatchEvent(new win.Event('change'));await sleep(20);
+  check('间隔下限为2秒',win.saved.screenshotInterval===2000);
+  $('screenshotInterval').value='999999';$('screenshotInterval').dispatchEvent(new win.Event('change'));await sleep(20);
+  check('间隔上限为60秒',win.saved.screenshotInterval===60000);
+  $('run').click();await sleep(20);check('截屏模式开始沿用当前标签页启动入口',win.sent.length===1&&win.sent[0].type==='MCQ_START'&&win.didClose);
+ }catch(error){checks.push(['异常：'+error.stack,false]);}
+ document.getElementById('verdict').innerHTML=checks.map(([name,ok])=>'<div class="'+(ok?'pass':'fail')+'">'+(ok?'PASS':'FAIL')+' — '+name+'</div>').join('');
+ document.getElementById('out').textContent=checks.filter(x=>!x[1]).map(x=>x[0]).join('\n');window.__TEST_DONE__=true;
+})();
+</script></html>

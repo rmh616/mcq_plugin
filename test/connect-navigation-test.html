@@ -77,7 +77,7 @@ window.addEventListener('load',async()=>{
   await reset();scenario='url-only';let before=nextClicks;
   let result=await debug.advance(null);debug.state.running=false;
   check('只有URL变化时不会再次点击Next跳题',!result.ok&&nextClicks===before+1&&result.reason.includes('下一题'));
-  check('未就绪超时给出加载提示而非按钮无反应',!result.reason.includes('没有反应')&&result.reason.includes('尚未就绪'));
+  check('未就绪超时给出加载提示而非按钮无反应（实际：'+result.reason+'）',!result.reason.includes('没有反应')&&result.reason.includes('尚未就绪'));
 
   await reset();scenario='no-change';before=nextClicks;
   result=await debug.advance(null);debug.state.running=false;
@@ -97,6 +97,19 @@ window.addEventListener('load',async()=>{
   result=await debug.advance(null);
   check('等待加载期间Esc立即取消且不再点击',result.cancelled&&!debug.state.running&&nextClicks===before+1);
   check('等待和取消本身不会调用模型填写旧题',requests.length===2);
+  await reset();before=nextClicks;
+  const nativeFixture=await(await fetch('./connect-newspaper-fixture.html')).text();
+  button.onclick=()=>{
+   nextClicks++;document.querySelector('.worksheet__main').insertAdjacentHTML('beforeend',nativeFixture);
+   // Native choices may appear before the prior tool iframe is removed.
+   setTimeout(()=>frame.remove(),650);
+  };
+  let settled=false;const transition=debug.advance(null).then(value=>{settled=true;return value;});
+  await sleep(450);
+  check('原生多选出现后仍等待旧iframe作答格移除',!settled&&!!frame.contentDocument.querySelector('td.responseCell')&&nextClicks===before+1);
+  result=await transition;debug.state.running=false;
+  check('从表格转到多选后只返回新多选题与题图',result.ok&&result.questions.length===1&&result.questions[0].type==='multi'&&result.questions[0].options.length===6&&result.questions[0].visuals.length===1);
+  check('表格到原生多选的等待不重复点击或请求旧题',nextClicks===before+1&&requests.length===2);
  }catch(error){check('无测试异常: '+error.stack,false);debug.state.running=false;}
  document.getElementById('verdict').innerHTML=checks.map(([name,ok])=>'<div class="'+(ok?'pass':'fail')+'">'+(ok?'PASS':'FAIL')+' — '+name+'</div>').join('');
  document.getElementById('out').textContent=JSON.stringify({checks,nextClicks,saved,requests:requests.map(request=>({phase:request.phase,ready:request.ready,stem:request.payload.stem}))},null,2);

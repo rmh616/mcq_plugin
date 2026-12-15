@@ -1,0 +1,85 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Connect repeated Probability labels</title>
+<link rel="stylesheet" href="../content/overlay.css"><style>iframe{display:block}.pass{color:green}.fail{color:red}</style>
+<header><button id="handIn">Submit</button></header><main id="worksheet"></main><footer><button class="footer__link--next">Next</button></footer><div id="verdict">Running…</div><pre id="out"></pre>
+<script>
+const listeners=[],requests=[],saved=[],settings={apiKey:'fake',mode:'highlight',actionDelay:0,submitDelay:0,maxRounds:1,pageTimeout:1500,concurrency:3};
+let fixture,frames=[],cells=[],edits=0,nexts=0,handIns=0,replyMode='normal',saveMode='normal';
+window.chrome={storage:{local:{get:async()=>({mcqSettings:settings})}},runtime:{onMessage:{addListener:fn=>listeners.push(fn)},sendMessage(msg,cb){
+ let reply={ok:true};if(msg.type==='MCQ_SESSION_GET')reply={session:null};
+ if(msg.type==='MCQ_SOLVE'){
+  const q=msg.payload;requests.push(q);
+  const local=q.stem.split('\nTarget subquestion: ')[1]?.split('\nAnswer only this target subquestion')[0]||'';
+  const index=/^a-1\./.test(local)?0:/^a-2\./.test(local)?1:/^a-3\./.test(local)?2:-1;
+  reply=index<0?{ok:false,error:'Target subquestion is ambiguous'}:replyMode==='abstain'&&index===1?
+   {ok:false,code:'MODEL_ABSTAINED',error:'模型暂不作答：Local test abstention'}:{ok:true,value:['4','0.25','0.5'][index],confidence:1,reason:'Local reply for target '+local.slice(0,4)};
+  if(replyMode==='change-target'){document.querySelectorAll('.worksheet__main li > p')[0].textContent+=' Changed while waiting.';replyMode='normal';}
+ }
+ cb?.(reply);return Promise.resolve(reply);
+}}};
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),send=type=>new Promise(resolve=>listeners[0]({type},{},resolve));
+async function run(){await send('MCQ_START');await sleep(20);for(let i=0;i<160&&__MCQ_DEBUG__.state.running;i++)await sleep(50);if(__MCQ_DEBUG__.state.running)throw Error('Flow did not stop')}
+async function render(){
+ const host=document.getElementById('worksheet');host.innerHTML=fixture;
+ frames=[...host.querySelectorAll('iframe')];await Promise.all(frames.map(frame=>frame.contentDocument?.querySelector('td.responseCell')?null:new Promise(resolve=>frame.onload=resolve)));
+ cells=frames.map(frame=>frame.contentDocument.querySelector('td.responseCell'));requests.length=0;saved.length=0;edits=0;
+ cells.forEach((cell,index)=>{
+  cell.onmousedown=()=>cell.classList.add('jSheetCellActive');cell.ondblclick=()=>{
+   edits++;const doc=cell.ownerDocument,editor=doc.createElement('textarea');editor.className='jSheetInPlaceEdit';doc.body.append(editor);
+   editor.onkeydown=event=>{if(event.keyCode!==13)return;
+    if(saveMode!=='reject'||index!==1){cell.textContent=editor.value;saved.push([index,editor.value]);}
+    editor.remove();if(saveMode==='clear-earlier'&&index===2)cells[1].textContent='';
+   };
+  };
+ });
+ document.getElementById('handIn').onclick=()=>handIns++;
+ document.querySelector('.footer__link--next').onclick=()=>{nexts++;host.innerHTML='<fieldset><legend>Fresh question after all opinion fields</legend><label><input type="radio" name="after">Yes</label><label><input type="radio" name="after">No</label></fieldset>'};
+}
+</script><script src="../content/detector.js"></script><script src="../content/solver.js"></script><script>
+(async()=>{
+ const checks=[],check=(name,ok)=>checks.push([name,!!ok]),D=__MCQ_DETECTOR__;
+ const local=q=>q.connectSubquestion;
+ try{
+  fixture=await(await fetch('./connect-tax-opinions-worksheet-fixture.html')).text();await render();
+  let qs=D.collect();
+  check('Actual attachment detects three complete numeric fields',qs.length===3&&qs.every(q=>q.type==='numeric'&&!q.incomplete));
+  check('Original saved 4 is retained and both probability cells are blank',D.connectCellText(cells[0])==='4'&&cells.slice(1).every(c=>D.connectCellText(c)===''));
+  check('Identical cell IDs in different iframes map to their own controls',new Set(cells.map(c=>c.id)).size===1&&qs.every((q,i)=>q.answerNumberCell===cells[i]));
+  check('a-2 target contains both people and excludes a-3 event',local(qs[1]).startsWith('a-2.')&&local(qs[1]).includes('both people')&&!local(qs[1]).includes('one of the two'));
+  check('a-3 target contains one of the two and excludes a-2 event',local(qs[2]).startsWith('a-3.')&&local(qs[2]).includes('one of the two')&&!local(qs[2]).includes('both people'));
+  check('Each probability target retains its own rounding instruction',qs.slice(1).every(q=>local(q).includes('Round your answer to 2 decimal places.')));
+  check('All requests retain the full scenario and surrounding requirements',qs.every(q=>q.stem.includes('Assume no one is undecided.')&&q.stem.includes('Find the number of possible outcomes.')&&q.stem.includes('both people')&&q.stem.includes('one of the two')));
+  check('Repeated Probability labels have distinct semantic hashes',qs[1].stem.endsWith('Match ONLY this row: Probability')&&qs[2].stem.endsWith('Match ONLY this row: Probability')&&new Set(qs.map(q=>q.hash)).size===3);
+  const hashes=qs.map(q=>q.hash);const scan=await send('MCQ_SCAN');check('Scan reports only three fields without editing',scan.count===3&&edits===0&&nexts===0);
+  await run();
+  check('Each model request explicitly names one target subquestion',requests.length===3&&requests.every((q,i)=>q.stem.includes('Target subquestion: a-'+(i+1)+'.')&&q.stem.includes('Answer only this target subquestion')));
+  check('Highlight associates different suggestions with the repeated row labels',cells.every((c,i)=>c.querySelector('.__mas_select_hint')?.textContent==='建议：'+['4','0.25','0.5'][i])&&edits===0&&nexts===0);
+  check('Suggestions do not contaminate section text or hashes',D.collect().every((q,i)=>q.hash===hashes[i]&&!q.stem.includes('建议')));
+  await render();settings.mode='select';await run();
+  check('Select mode preserves saved 4 and only edits the two remaining fields',D.connectCellText(cells[0])==='4'&&saved.map(([i])=>i).join(',')==='1,2'&&edits===2);
+  check('Site editors receive distinct replies in the correct probability cells',D.connectCellText(cells[1])==='0.25'&&D.connectCellText(cells[2])==='0.5'&&nexts===0&&handIns===0);
+  check('Saving numeric answers preserves all semantic hashes',D.collect().every((q,i)=>q.hash===hashes[i]));
+  await render();settings.mode='submit';replyMode='abstain';await run();check('A real model abstention still blocks Next and preserves existing 4',nexts===0&&D.connectCellText(cells[0])==='4'&&D.connectCellText(cells[1])==='');replyMode='normal';
+  await render();saveMode='reject';await run();check('A rejected probability save prevents Next',nexts===0&&D.connectCellText(cells[1])===''&&__MCQ_DEBUG__.state.stats.failed>0);saveMode='normal';
+  await render();saveMode='clear-earlier';await run();check('Clearing an earlier probability before Next blocks navigation',nexts===0&&D.connectCellText(cells[1])==='');saveMode='normal';
+  await render();replyMode='change-target';await run();check('Changing the requested subquestion during a reply prevents stale edits',edits===0&&nexts===0&&!__MCQ_DEBUG__.state.running);
+  await render();let sectionNodes=[...document.querySelectorAll('.worksheet__main li')];const second=sectionNodes[1].querySelector('p'),third=sectionNodes[2].querySelector('p'),originalSecond=second.innerHTML;
+  second.innerHTML=third.innerHTML;third.innerHTML=originalSecond;qs=D.collect();
+  check('Swapped subquestion text follows explicit content rather than frame order',qs[1].connectSubquestion.startsWith('a-3.')&&qs[2].connectSubquestion.startsWith('a-2.')&&qs[1].answerNumberCell===cells[1]&&qs[2].answerNumberCell===cells[2]);
+  await render();frames[1].style.visibility='hidden';qs=D.collect();check('A hidden frame does not shift the next field to a wrong subquestion',qs.length===2&&qs[1].connectSubquestion.startsWith('a-3.'));
+  await render();const hidden=document.createElement('p');hidden.style.display='none';hidden.textContent='HIDDEN_SUBQUESTION_SENTINEL';document.querySelectorAll('.worksheet__main li')[1].prepend(hidden);
+  check('Hidden section content is ignored without blocking valid targets',D.collect().every(q=>!q.incomplete&&!q.stem.includes('HIDDEN_SUBQUESTION_SENTINEL')));
+  await render();let sections=[...document.querySelectorAll('.worksheet__main li')];sections[2].querySelector('p').innerHTML=sections[1].querySelector('p').innerHTML;
+  check('Indistinguishable repeated targets are marked incomplete',D.collect().slice(1).every(q=>q.incomplete&&q.issues.some(s=>s.includes('唯一'))));
+  await render();document.querySelectorAll('.worksheet__main li')[1].querySelector('p').hidden=true;
+  check('Hidden primary subquestion cannot be replaced by its rounding note',D.collect()[1].incomplete);
+  await render();document.querySelectorAll('.worksheet__main li')[1].querySelector('p').remove();
+  check('Missing primary subquestion blocks the affected answer',D.collect()[1].incomplete);
+  await render();sections=[...document.querySelectorAll('.worksheet__main li')];sections.forEach(li=>li.replaceWith(...li.childNodes));
+  check('Without explicit section association repeated row labels are rejected',D.collect().slice(1).every(q=>q.incomplete));
+  await render();settings.mode='submit';await run();check('All fields verified through site editors permit exactly one question Next',saved.map(([i])=>i).join(',')==='1,2'&&nexts===1&&handIns===0&&D.collect()[0]?.stem==='Fresh question after all opinion fields');
+  check('Successful scoped flow has no failures or timeouts',__MCQ_DEBUG__.state.stats.failed===0&&__MCQ_DEBUG__.state.stats.timeouts===0);
+ }catch(error){check('No exception: '+error.stack,false);__MCQ_DEBUG__.state.running=false;}
+ document.getElementById('verdict').innerHTML=checks.map(([name,ok])=>'<div class="'+(ok?'pass':'fail')+'">'+(ok?'PASS':'FAIL')+' — '+name+'</div>').join('');
+ document.getElementById('out').textContent=JSON.stringify({checks,requests:requests.length,saved,edits,nexts,handIns},null,2);window.__TEST_DONE__=true;
+})();
+</script></html>

@@ -33,14 +33,22 @@ module.exports=async function runRealTime(name){
    if(request){clearTimeout(request.timer);pending.delete(message.id);message.error?request.reject(new Error(message.error.message)):request.resolve(message.result);}
   });
   await new Promise((resolve,reject)=>{socket.addEventListener('open',resolve,{once:true});socket.addEventListener('error',reject,{once:true});});
-  const evaluate=expression=>new Promise((resolve,reject)=>{
+  const command=(method,params)=>new Promise((resolve,reject)=>{
    const id=++sequence,timer=setTimeout(()=>{pending.delete(id);reject(new Error('Chrome evaluation timed out'));},3000);
-   pending.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method:'Runtime.evaluate',params:{expression,returnByValue:true}}));
+   pending.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params}));
   });
+  const evaluate=expression=>command('Runtime.evaluate',{expression,returnByValue:true});
   let result;
   while(Date.now()<deadline){
-   const reply=await evaluate('({done:!!window.__TEST_DONE__,pass:document.querySelectorAll("#verdict .pass").length,fail:document.querySelectorAll("#verdict .fail").length,out:document.querySelector("#out")?.textContent})');
+   const reply=await evaluate('({done:!!window.__TEST_DONE__,pass:document.querySelectorAll("#verdict .pass").length,fail:document.querySelectorAll("#verdict .fail").length,out:document.querySelector("#out")?.textContent,command:window.__MAS_BROWSER_TEST_COMMAND__})');
    result=reply.result?.value;
+   // Only the isolated scatter regression uses native pinch zoom / screenshot pixels.
+   if(name==='mcgraw-scatter-vision-test.html'&&result?.command){
+    const request=result.command;
+    if(!['Emulation.setPageScaleFactor','Page.captureScreenshot'].includes(request.method))throw Error('Unsupported local test command');
+    const response=await command(request.method,request.params);
+    await evaluate('window.__MAS_BROWSER_TEST_REPLY__('+JSON.stringify(request.id)+','+JSON.stringify(response)+')');
+   }
    if(result?.done)break;await delay(100);
   }
   console.log(`${name}: PASS=${result?.pass||0} FAIL=${result?.fail||0}`);

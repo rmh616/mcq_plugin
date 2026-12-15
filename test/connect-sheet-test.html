@@ -110,7 +110,9 @@ window.addEventListener('load',async()=>{
   render();settings.mode='submit';rejectRow=2;const savedBefore=saved.length;await run();
   check('站点拒绝某行保存时不翻页',nextClicks===0&&D.connectCellText(cells()[2])===''&&debug.state.stats.failed===1);
   check('某行失败后其余行仍可按正确映射处理',saved.length===savedBefore+5);
-  render();cells()[0].removeAttribute('headers');const before=requests.length;await run();
+  render();cells()[0].removeAttribute('headers');
+  check('缺headers但有唯一同排静态行标题时可识别',!D.collect()[0].incomplete&&D.collect()[0].stem.endsWith('a. Student IQ ratings'));
+  doc.querySelector('td.rowHeader').textContent='';const before=requests.length;await run();
   check('缺失行标签明确标记并阻止翻页',D.collect()[0].incomplete&&requests.length===before+5&&nextClicks===0);
   render();cells()[1].setAttribute('dropdownid','different-list');await run();
   check('不同dropdownid不会套用其它行候选',D.collect()[1].incomplete&&nextClicks===0);

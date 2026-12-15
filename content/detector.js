@@ -34,8 +34,50 @@
 
   function text(el) {
     if (!el) return '';
+    if (el.matches?.('sup,sub,math,mjx-container') || el.querySelector?.('sup,sub,math,mjx-container')) return norm(mathText(el));
     // innerText 会忽略 display:none 的内容，比 textContent 更贴近用户所见
     return norm(el.innerText != null ? el.innerText : el.textContent);
+  }
+
+  /** Preserve mathematical structure instead of flattening m^n into mn.
+   * Read rendered MathJax/MathML, not speech labels or duplicate assistive trees.
+   * The original DOM stays untouched, including its accessibility attributes.
+   */
+  function mathText(node) {
+    if (node.nodeType === 3) return node.nodeValue;
+    if (node.nodeType !== 1) return '';
+    const tag = node.localName;
+    if (node.matches('script,style,noscript,annotation,annotation-xml,mjx-speech,mjx-assistive-mml,.__mas_select_hint,[hidden]')) return '';
+    const style = node.ownerDocument.defaultView.getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden') return '';
+    const children = () => Array.from(node.childNodes).map(mathText).join('');
+    const value = part => part ? norm(mathText(part)) : '';
+    const base = part => { const s = value(part); return /^[\p{L}\p{N}]$|^\d+(?:\.\d+)?$/u.test(s) ? s : '(' + s + ')'; };
+    const parts = Array.from(node.children);
+    if (tag === 'mjx-container') return value(node.querySelector('mjx-math, math'));
+    if (tag === 'sup' || tag === 'sub') return (tag === 'sup' ? '^(' : '_(') + norm(children()) + ')';
+    if (tag === 'msup' || tag === 'mjx-msup' || tag === 'msub' || tag === 'mjx-msub') {
+      return base(parts[0]) + (tag.endsWith('msup') ? '^(' : '_(') + value(parts[1]) + ')';
+    }
+    if (tag === 'msubsup') return base(parts[0]) + '_(' + value(parts[1]) + ')^(' + value(parts[2]) + ')';
+    if (tag === 'mjx-msubsup') {
+      return base(parts[0]) + '_(' + value(node.querySelector('mjx-sub')) + ')^(' + value(node.querySelector('mjx-sup')) + ')';
+    }
+    if (tag === 'mfrac' || tag === 'mjx-mfrac') {
+      const numerator = tag === 'mfrac' ? parts[0] : node.querySelector('mjx-num');
+      const denominator = tag === 'mfrac' ? parts[1] : node.querySelector('mjx-den');
+      return '(' + value(numerator) + ')/(' + value(denominator) + ')';
+    }
+    if (tag === 'msqrt' || tag === 'mjx-msqrt') return 'sqrt(' + (tag === 'msqrt' ? norm(children()) : value(node.querySelector('mjx-box'))) + ')';
+    if (tag === 'mroot') return 'root(' + value(parts[0]) + ',' + value(parts[1]) + ')';
+    // Some CHTML glyphs have no text node; the mjx-cHEX class names the code point.
+    if (tag === 'mjx-c' && !norm(node.textContent)) {
+      const hex = /(?:^|\s)mjx-c([\da-f]+)(?:\s|$)/i.exec(node.getAttribute('class') || '')?.[1];
+      const code = hex && parseInt(hex, 16);
+      if (code && code <= 0x10ffff) return String.fromCodePoint(code);
+    }
+    const content = children();
+    return /^(?:p|div|li|tr|br)$/.test(tag) ? '\n' + content + '\n' : content;
   }
 
   function rectOf(el) {
@@ -124,6 +166,14 @@
     return norm(copy.textContent);
   }
 
+  function connectCellReadOnly(cell) {
+    // Connect sets aria-readonly=true on focus for selection-only comboboxes.
+    // Their menu is still editable; td-readOnly/aria-disabled lock the answer.
+    const selectionOnly = cell.matches('td.dropDownList.responseCell[dropdowntype="dropDown"][role="combobox"]');
+    return cell.classList.contains('td-readOnly') || cell.getAttribute('aria-disabled') === 'true' ||
+      !selectionOnly && cell.getAttribute('aria-readonly') === 'true';
+  }
+
   function connectMenuFor(cell, visibleOnly = false) {
     return Array.from(cell.ownerDocument.querySelectorAll('.listContainer [role="listbox"]')).find(menu =>
       (menu.getAttribute('aria-labelledby') || '').split(/\s+/).includes(cell.id) && (!visibleOnly || isVisible(menu)));
@@ -131,8 +181,22 @@
 
   function connectSentence(cell) {
     const row = cell.parentElement;
-    if (!row?.matches('tr') || !cell.classList.contains('aria-element')) return null;
+    if (!row?.matches('tr')) return null;
     const fields = Array.from(row.cells).filter(td => td.classList.contains('responseCell'));
+    if (!fields.includes(cell)) return null;
+    if (!cell.classList.contains('aria-element')) {
+      // Some Connect mixed sentences omit aria-element on the final numeric field.
+      // Require known dropdown/numeric peers and visible static connectors in this
+      // exact row; never infer a sentence from arbitrary unlabeled table cells.
+      const table=cell.closest('table.jSheet');
+      const mixedSentence=cell.matches('.responseCell.isN') && !cell.hasAttribute('headers') &&
+        fields.some(td=>td.matches('.dropDownList.aria-element[dropdowntype="dropDown"]')) &&
+        fields.some(td=>td.matches('.responseCell.isN.aria-element')) &&
+        fields.every(td=>td.matches('.isN,.dropDownList[dropdowntype="dropDown"]')) &&
+        Array.from(row.cells).filter(td=>!fields.includes(td)).every(td=>
+          !td.matches('.rowHeader,.colHeader') && !!connectHeaderText(td,table));
+      if (!mixedSentence) return null;
+    }
     const parts = Array.from(row.cells).map(td => fields.includes(td) ? '[Blank ' + (fields.indexOf(td)+1) + ']' : connectCellText(td));
     if (!parts.some(part => part && !/^\[Blank \d+\]$/.test(part))) return null;
     return {text:norm(parts.join(' ')),index:fields.indexOf(cell)+1};
@@ -160,7 +224,7 @@
   function attachVisuals(q) {
     const probe = q.container.closest('avalon-probe-renderer');
     const mcgrawPrompt = probe && q.container.closest('aa-air-item')?.querySelector('.prompt');
-    const stemNode = mcgrawPrompt || (q.groupContainer || q.container.closest('fieldset') || q.container).querySelector('.question_text, .question-area');
+    const stemNode = q.connectChoicePrompt || mcgrawPrompt || (q.groupContainer || q.container.closest('fieldset') || q.container).querySelector('.question_text, .question-area');
     const nodes = new Map();
     const add = (node, label) => visualsIn(node).forEach(el => { if (!nodes.has(el)) nodes.set(el, label); });
     add(stemNode || q.container, 'Question image');
@@ -195,7 +259,11 @@
 
   function isUsableInput(input, includeReadOnly) {
     const locked = input.disabled || input.readOnly || input.getAttribute('aria-disabled') === 'true';
-    if (locked && !(includeReadOnly && input.closest(CANVAS_QUESTION))) return false;
+    if (locked) {
+      const supported = includeReadOnly && (input.closest(CANVAS_QUESTION) ||
+        input.closest('awd-probe .awd-probe-type-multiple_select, awd-probe .awd-probe-type-multiple_choice, awd-probe .awd-probe-type-true_false'));
+      if (!supported) return false;
+    }
     if (input.closest('[aria-hidden="true"]')) return false;
     if (input.closest('#__mcq_panel_host')) return false;
     const r = rectOf(input);
@@ -455,6 +523,8 @@
     containers.forEach((c) => {
       if (!isVisible(c) || seen.has(c)) return;
       if (c.closest(CANVAS_NUMERIC_QUESTION + ', ' + CANVAS_MATCHING_QUESTION)) return;
+      // Connect 的 a./b./d. 列表列的是小问，实际作答控件由同源 iframe 适配器读取。
+      if (c.querySelector(CONNECT_FRAME)) return;
       if (c.querySelector('input[type="radio"], input[type="checkbox"], [role="radio"], [role="option"]')) return;
       const kids = Array.from(c.children).filter(isVisible);
       if (kids.length < 2 || kids.length > 12) return;
@@ -477,6 +547,40 @@
   }
 
   // ---------- 汇总 ----------
+
+  /** AIR matching tiles can move or be recreated; keys, not DOM order, identify choices. */
+  function mcgrawMatchingQuestions(root, includeReadOnly) {
+    const visible = node => isVisible(node) && !node.closest('[hidden],[aria-hidden="true"]') && node.ownerDocument.defaultView.getComputedStyle(node).visibility !== 'hidden';
+    return Array.from(root.querySelectorAll('awd-probe .awd-probe-type-matching .matching-component')).flatMap(group => {
+      if (!visible(group)) return [];
+      const instruction = text(group.querySelector(':scope > .prompt'));
+      const rows = Array.from(group.querySelectorAll(':scope > .responses-container > .match-row'));
+      const labels = rows.map(row => text(row.querySelector('.match-prompt-label')));
+      const tiles = Array.from(group.querySelectorAll('.draggableItem[data-item-key]')).filter(tile => tile.closest('.matching-component') === group);
+      const candidates = tiles.map(tile => ({key: tile.getAttribute('data-item-key'), text: text(tile.querySelector('.dragItemContent')), tile}))
+        .sort((a, b) => a.key.localeCompare(b.key));
+      const readOnly = !!group.closest('.awd-probe-mode-studentReview') || !group.classList.contains('-testing') || group.getAttribute('aria-disabled') === 'true';
+      if (readOnly && !includeReadOnly) return [];
+      const issues = [];
+      if (!instruction || !rows.length || labels.some(label => !label) || rows.some(row => !visible(row))) issues.push('配对题题干或行标签不完整');
+      if (candidates.length !== group.querySelectorAll('.draggableItem').length || candidates.length < 2 || candidates.length > LETTERS.length || candidates.some(c => !c.key || !c.text || !visible(c.tile)) ||
+          new Set(candidates.map(c => c.key)).size !== candidates.length || new Set(candidates.map(c => c.text)).size !== candidates.length) issues.push('拖拽候选缺失或无法唯一映射');
+      if (rows.some(row => !row.querySelector('.match-single-response-wrapper') || row.querySelectorAll('.droppableContainer[data-drop-target-for-element]').length !== 1 ||
+          !visible(row.querySelector('.droppableContainer[data-drop-target-for-element]')))) issues.push('配对目标区域不完整');
+      const signature = JSON.stringify([instruction, labels, candidates.map(c => [c.key, c.text])]);
+      return rows.filter(visible).map(row => {
+        const index = rows.indexOf(row);
+        return {
+          hash: hashOf(signature + '::mcgraw-matching::' + index),
+          stem: instruction + '\nMatching rows: ' + labels.join(' | ') + '\nMatch ONLY row ' + (index + 1) + ': ' + labels[index],
+          type: 'single', kind: 'matching', matchingRow: index + 1, matchingTotal: rows.length,
+          container: row, groupContainer: group, answerDropZone: row.querySelector('.droppableContainer[data-drop-target-for-element]'),
+          options: candidates.map((c, i) => ({letter: LETTERS[i], text: c.text, raw: c.text, dragKey: c.key, input: null, clickTarget: c.tile})),
+          readOnly, incomplete: issues.length > 0, issues: issues.slice()
+        };
+      });
+    });
+  }
 
   /** Canvas 行标签可能只有 a/b/c；完整情境在题干中，必须连同题干一起发出。 */
   function canvasMatchingQuestions(root, includeReadOnly) {
@@ -506,20 +610,22 @@
     });
   }
 
-  /** Sage 配对题：每个下拉框是一条独立配对项，选项值在各行之间并不相同。 */
+  /** Sage 配对/排序题：按行求解，保留排序位置和各行真实选项值。 */
   function sageMatchingQuestions(root, includeReadOnly) {
     const questions = [];
-    root.querySelectorAll('.question-area[id^="matchingType"]').forEach(stemNode => {
+    root.querySelectorAll('.question-area[id^="matchingType"], .question-area[id^="orderingType"]').forEach(stemNode => {
       const fieldset = stemNode.closest('fieldset');
       if (!fieldset || !isVisible(stemNode)) return;
       const instruction = text(stemNode);
+      const ordering = stemNode.id.startsWith('orderingType');
       const selects = Array.from(fieldset.querySelectorAll('.answer-area select'));
+      const positions = selects.map(select => text(select.closest('.numbered-item')?.querySelector('.label')));
       selects.forEach((select, index) => {
         if (!isVisible(select) || select.closest('[aria-hidden="true"]')) return;
         const readOnly = select.disabled || select.getAttribute('aria-disabled') === 'true';
         if (readOnly && !includeReadOnly) return;
         const label = labelElementFor(select);
-        const description = text(label);
+        const description = ordering ? positions[index] : text(label);
         const options = Array.from(select.options).filter(option => {
           const value = option.value;
           const labelText = norm(option.textContent);
@@ -531,15 +637,23 @@
           raw: norm(option.textContent), input: null, clickTarget: select,
           selectOption: option, value: option.value
         }));
-        const stem = (instruction + '\nDescription: ' + (description || '[配对描述缺失]')).slice(0, MAX_STEM_LEN);
+        const stem = ordering
+          ? instruction.slice(0, MAX_STEM_LEN - 200) + '\nOrdering question: use each item exactly once across all ' + selects.length + ' positions.\nSelect ONLY position ' + (index + 1) + ' of ' + selects.length + ' in the requested order.'
+          : (instruction + '\nDescription: ' + (description || '[配对描述缺失]')).slice(0, MAX_STEM_LEN);
         const issues = [];
-        if (!description) issues.push('下拉框缺少对应的配对描述');
+        if (ordering) {
+          if (positions.some((position, i) => position !== String(i + 1))) issues.push('排序位置缺失或顺序不明确');
+          if (options.length !== selects.length) issues.push('排序候选数量与位置数量不一致');
+          if (new Set(options.map(option => option.text)).size !== options.length) issues.push('排序候选文字重复，无法确定顺序');
+        } else if (!description) issues.push('下拉框缺少对应的配对描述');
+        if (!instruction) issues.push('下拉题缺少题干');
         if (select.multiple) issues.push('配对项为多选下拉框，暂不自动作答');
         if (options.length < 2 || options.some(option => !option.text)) issues.push('配对选项文字不足');
         if (new Set(options.map(option => option.value)).size !== options.length) issues.push('下拉选项值重复，无法确定目标');
         questions.push({
-          hash: hashOf(stem + '::matching::' + options.map(option => option.text).join('||')),
-          stem, type: 'single', kind: 'matching', matchingRow: index + 1,
+          hash: hashOf(stem + (ordering ? '::ordering::' : '::matching::') + options.map(option => option.text).join('||')),
+          stem, type: 'single', kind: ordering ? 'ordering' : 'matching', matchingRow: index + 1,
+          ...(ordering ? { orderingTotal: selects.length } : {}),
           container: select.closest('.choice') || select.parentElement,
           answerSelect: select, groupContainer: fieldset, options,
           readOnly, incomplete: issues.length > 0, issues
@@ -549,11 +663,86 @@
     return questions;
   }
 
-  /** Connect Accounting Tool：一行一个自定义下拉单元格，共用浮动候选菜单。 */
+  function connectHeaderText(node, table) {
+    if (!node || node.closest('table') !== table || !node.matches('.td-readOnly,th') || !isVisible(node) ||
+      node.closest('[hidden],[aria-hidden="true"]') || node.matches('.responseCell') || node.querySelector('input,textarea,select,.responseCell')) return '';
+    for (let current=node;current && table.contains(current);current=current.parentElement) {
+      const style=node.ownerDocument.defaultView.getComputedStyle(current);
+      if (style.display==='none' || style.visibility!=='visible' || Number(style.opacity)===0) return '';
+    }
+    const copy=node.cloneNode(true);
+    const originals=Array.from(node.querySelectorAll('*')), copies=Array.from(copy.querySelectorAll('*'));
+    originals.forEach((element,index)=>{
+      const style=node.ownerDocument.defaultView.getComputedStyle(element);
+      if (style.display==='none' || style.visibility!=='visible' || Number(style.opacity)===0) copies[index].remove();
+    });
+    copy.querySelectorAll('script,style,[hidden],[aria-hidden="true"],.__mas_select_hint').forEach(el=>el.remove());
+    copy.querySelectorAll('br').forEach(el=>el.replaceWith(node.ownerDocument.createTextNode(' ')));
+    return norm(copy.textContent);
+  }
+
+  // Use logical HTML columns, including colspan/rowspan. Decorative percent/currency
+  // columns must not shift the response cell onto the neighbouring heading.
+  function connectTablePositions(table) {
+    const rows=Array.from(table.rows), grid=[], positions=new Map();
+    for (let row=0;row<rows.length;row++) {
+      grid[row] ||= [];
+      let col=0;
+      for (const cell of rows[row].cells) {
+        if (cell.closest('table')!==table) continue;
+        while (grid[row][col]) col++;
+        const width=cell.colSpan, groupRows=Array.from(rows[row].parentElement.children).filter(el=>el.matches('tr'));
+        const height=Math.min(cell.rowSpan || groupRows.length-groupRows.indexOf(rows[row]),rows.length-row);
+        for (let y=row;y<row+height;y++) {
+          grid[y] ||= [];
+          for (let x=col;x<col+width;x++) {
+            if (grid[y][x]) return null; // Invalid overlapping spans cannot identify a unique column.
+            grid[y][x]=cell;
+          }
+        }
+        positions.set(cell,{row,col,width,height});col+=width;
+      }
+    }
+    return positions;
+  }
+
+  function connectColumnLabel(cell, table, headerIds, columnHeaders, positions) {
+    if (!columnHeaders.length || Array.from(cell.parentElement.cells).filter(td=>td.matches('.responseCell') && isVisible(td)).length<2) return null;
+    const position=positions?.get(cell), doc=cell.ownerDocument;
+    const refs=headerIds.map(id=>doc.getElementById(id));
+    const rows=position ? Array.from(table.querySelectorAll('.rowHeader,th[scope="row"]')).filter(node=>{
+      const p=positions.get(node);
+      return p && p.row<=position.row && p.row+p.height>position.row && p.col+p.width<=position.col && connectHeaderText(node,table);
+    }) : [];
+    const columns=position ? columnHeaders.filter(node=>{
+      const p=positions.get(node);
+      return p && p.row+p.height<=position.row && p.col<=position.col && p.col+p.width>=position.col+position.width && connectHeaderText(node,table);
+    }) : [];
+    const issues=[];
+    if (rows.length!==1 || columns.length!==1) issues.push('无法根据可见表头唯一确定该单元格对应的行和列');
+    if (columns.length===1 && Array.from(cell.parentElement.cells).some(peer=>{
+      if (peer===cell || !peer.matches('.responseCell') || !isVisible(peer)) return false;
+      const p=positions.get(peer);
+      return columnHeaders.some(header=>{
+        const h=positions.get(header);
+        return p && h && h.row+h.height<=p.row && h.col<=p.col && h.col+h.width>=p.col+p.width &&
+          connectHeaderText(header,table)===connectHeaderText(columns[0],table);
+      });
+    })) issues.push('同一行多个作答格的列标题重复或共用，无法唯一确定目标');
+    if (refs.some(node=>!node || node.closest('table')!==table)) issues.push('显式表头引用缺失或不属于当前表格');
+    // The supplied save points Private to an existing but empty spacer header.
+    // Recover that blank from the actual column; never silently replace a conflicting nonempty header.
+    if (refs.some(node=>node && node!==rows[0] && node!==columns[0] && connectHeaderText(node,table))) issues.push('显式表头关联与可见行列标题不一致');
+    return {description:[rows.length===1?connectHeaderText(rows[0],table):'[行标签缺失]',columns.length===1?connectHeaderText(columns[0],table):'[列标签缺失]'].join(' '),issues};
+  }
+
+  /** Connect Accounting Tool：逐作答单元格识别，共用浮动候选菜单。 */
   function connectMatchingQuestions(root, includeReadOnly, instruction) {
     const doc = root.nodeType === 9 ? root : root.ownerDocument;
     const tables = root.querySelectorAll('body.accountingtool_baseaccountingtool #jQuerySheet table.jSheet');
     return Array.from(tables).flatMap(table => {
+      const columnHeaders=Array.from(table.querySelectorAll('.colHeader,th[scope="col"]')).filter(node=>node.closest('table')===table);
+      const positions=columnHeaders.length?connectTablePositions(table):null;
       let choices = connectChoiceCache.get(table);
       if (!choices) connectChoiceCache.set(table, choices = new Map());
       // 共用菜单即使关闭也保留实际候选，只按同一表内的 dropdownid 复用。
@@ -564,46 +753,98 @@
         if (labels.length) choices.set(owner.getAttribute('dropdownid'), labels);
       });
       return Array.from(table.querySelectorAll('td.responseCell')).filter(isVisible).flatMap((cell, index) => {
-        const readOnly = cell.classList.contains('td-readOnly') || cell.getAttribute('aria-disabled') === 'true' || cell.getAttribute('aria-readonly') === 'true';
+        const readOnly = connectCellReadOnly(cell);
         if (readOnly && !includeReadOnly) return [];
-        const headers = (cell.getAttribute('headers') || '').trim().split(/\s+/).map(id => doc.getElementById(id)).filter(node => node && table.contains(node));
-        const description = headers.map(text).join(' ');
+        const headerIds = (cell.getAttribute('headers') || '').trim().split(/\s+/).filter(Boolean);
+        const headers = headerIds.map(id => doc.getElementById(id)).filter(node => node && table.contains(node));
+        const columnLabel=connectColumnLabel(cell,table,headerIds,columnHeaders,positions);
+        let description = columnLabel?.description ?? headers.map(text).join(' ');
+        // 部分 Connect 双列表格没有 headers；只接受同一行、唯一空位左侧的静态行标题。
+        if (!columnLabel && !cell.hasAttribute('headers')) {
+          const row = cell.parentElement, label = row?.cells?.[0];
+          if (row?.cells?.length === 2 && row.cells[1] === cell && label.matches('.rowHeader.td-readOnly') &&
+              isVisible(label) && !label.closest('[hidden],[aria-hidden="true"]') &&
+              doc.defaultView.getComputedStyle(label).visibility === 'visible' &&
+              !label.querySelector('input,textarea,select,.responseCell')) description = connectCellText(label);
+        }
         const sentence = !description ? connectSentence(cell) : null;
         const dropdown = cell.classList.contains('dropDownList');
+        // Plain response cells use the same jSheet editor without numeric-only
+        // validation. Keep them on the text protocol rather than guessing a number.
+        const plainText = !dropdown && !cell.classList.contains('isN') && cell.matches('.response.col-row-element') &&
+          !cell.hasAttribute('dropdowntype') && !cell.hasAttribute('dropdownid') &&
+          !cell.querySelector('input,textarea,select,button,[contenteditable]');
         const labels = connectRuntimeChoices.get(cell) || choices.get(cell.getAttribute('dropdownid')) || [];
-        const issues = [];
+        const issues = columnLabel?.issues.slice() || [];
         if (!instruction || (!description && !sentence)) issues.push('缺少共同题干或该行标签');
         if (dropdown) {
           if (cell.getAttribute('dropdowntype') !== 'dropDown') issues.push('暂不支持该类型的表格下拉框');
           if (connectRuntimeIssues.has(cell)) issues.push(connectRuntimeIssues.get(cell));
           if (labels.length < 2) issues.push('候选数据尚未就绪，请稍后重新扫描');
           if (new Set(labels).size !== labels.length) issues.push('候选文字重复，无法唯一选择');
-        } else if (!cell.classList.contains('isN')) issues.push('暂不支持该类型的表格填写单元格');
+        } else if (!cell.classList.contains('isN') && !plainText) issues.push('暂不支持该类型的表格填写单元格');
         let stem = (instruction || '[共同题干缺失]') + (sentence
           ? '\nComplete this sentence: ' + sentence.text + '\nAnswer ONLY [Blank ' + sentence.index + '].'
           : '\nMatch ONLY this row: ' + (description || '[行标签缺失]'));
         if (!dropdown && connectCellText(cell.nextElementSibling || cell).startsWith('%')) stem += '\nThe percent sign is already printed after the blank. Return the percentage number without a percent sign.';
         return [{
-          hash: hashOf(stem + (dropdown ? '::connect-matching-v1::' + cell.getAttribute('dropdownid') + '::' + labels.join('||') : '::connect-numeric-v1')),
-          stem, type:dropdown?'single':'numeric', kind:dropdown?'matching':'connect-numeric', matchingRow:index+1, container:cell, groupContainer:table,
-          ...(dropdown?{answerCell:cell}:{answerNumberCell:cell,answerInput:null}), readOnly, incomplete:issues.length>0, issues,
+          hash: hashOf(stem + (dropdown ? '::connect-matching-v1::' + cell.getAttribute('dropdownid') + '::' + labels.join('||') : plainText ? '::connect-text-v1' : '::connect-numeric-v1')),
+          stem, type:dropdown?'single':plainText?'text':'numeric', kind:dropdown?'matching':plainText?'connect-text':'connect-numeric', matchingRow:index+1, container:cell, groupContainer:table,
+          ...(dropdown?{answerCell:cell}:plainText?{answerTextCell:cell,answerInputs:[cell],blanks:[{index:1,label:description||'Blank '+sentence?.index,maxLength:null}]}:{answerNumberCell:cell,answerInput:null}), readOnly, incomplete:issues.length>0, issues,
           options:dropdown?labels.map((label,i) => ({letter:LETTERS[i] || String(i+1),text:label,raw:label,value:label,input:null,clickTarget:cell,connectCell:cell})):[]
         }];
       });
     });
   }
 
+  function connectContextText(node) {
+    const copy = node.cloneNode(true);
+    const originals = [node, ...node.querySelectorAll('*')], clones = [copy, ...copy.querySelectorAll('*')];
+    originals.forEach((original, index) => {
+      const style = original.ownerDocument.defaultView.getComputedStyle(original);
+      if (original.matches('script,style,noscript,iframe,.gaspar_audio__container,.t-hidden,[hidden],[aria-hidden="true"],.__mas_select_hint') ||
+          style.display === 'none' || style.visibility === 'hidden') {
+        if (index === 0) copy.textContent = '';
+        else clones[index].remove();
+      }
+    });
+    copy.querySelectorAll('p,div,br,li,h1,h2,h3,h4,table,tr,th,td').forEach(element => {element.before(' '); element.after(' ');});
+    return norm(copy.textContent);
+  }
+
   function connectFrameQuestions(root, includeReadOnly) {
-    return Array.from(root.querySelectorAll(CONNECT_FRAME)).flatMap(frame => {
+    const contexts = new Map();
+    const questions = Array.from(root.querySelectorAll(CONNECT_FRAME)).flatMap(frame => {
       try {
         const doc = frame.contentDocument;
-        if (!doc || !isVisible(frame)) return [];
+        if (!doc || !isVisible(frame) || frame.closest('[hidden],[aria-hidden="true"]') || frame.ownerDocument.defaultView.getComputedStyle(frame).visibility === 'hidden') return [];
         const prompt = frame.closest('.worksheet__main');
-        const copy = prompt.cloneNode(true);
-        copy.querySelectorAll('iframe, .gaspar_audio__container, .t-hidden, [aria-hidden="true"], .__mas_select_hint').forEach(el => el.remove());
-        return connectMatchingQuestions(doc, includeReadOnly, norm(copy.textContent)).map(q => ({...q, connectPrompt:prompt}));
+        if (!contexts.has(prompt)) contexts.set(prompt, connectContextText(prompt));
+        const section = frame.closest('li');
+        // Only an explicit section owning this one answer table establishes a target.
+        // Do not infer the requested result from iframe order or repeated row labels.
+        const ownsSection = section && prompt.contains(section) && section.querySelectorAll(CONNECT_FRAME).length === 1;
+        const blocks = ownsSection ? Array.from(section.querySelectorAll('p,h1,h2,h3,h4')) : [];
+        const heading = ownsSection ? (blocks.length ? blocks.map(connectContextText).find(Boolean) || '' : connectContextText(section)) : '';
+        const missingSection = ownsSection && (!heading || /^note\s*:/i.test(heading));
+        const local = ownsSection && !missingSection ? connectContextText(section) : '';
+        const instruction = contexts.get(prompt) + (local ? '\nTarget subquestion: ' + local + '\nAnswer only this target subquestion and the requested row below.' +
+          '\nThe target subquestion defines the requested event or operation. Use the row label to locate a field within that target; do not substitute a different event based on a generic table label.' : '');
+        return connectMatchingQuestions(doc, includeReadOnly, instruction).map(q => ({...q, connectPrompt:prompt, connectSubquestion:local,
+          incomplete:q.incomplete || !!missingSection, issues:missingSection ? [...q.issues,'该作答表格对应的小问题干缺失或隐藏'] : q.issues}));
       } catch (_) { return []; }
     });
+    const targets = new Map();
+    for (const q of questions) {
+      let groups = targets.get(q.connectPrompt);
+      if (!groups) targets.set(q.connectPrompt, groups = new Map());
+      const peers = groups.get(q.hash) || [];
+      peers.push(q); groups.set(q.hash, peers);
+    }
+    for (const groups of targets.values()) for (const peers of groups.values()) if (peers.length > 1) {
+      peers.forEach(q => {q.incomplete = true; q.issues.push('多个作答项共享相同描述，缺少唯一的小问关联，请检查小问题干');});
+    }
+    return questions;
   }
 
   /** Canvas 数字题只有一个文本/数字输入框，结果页中的答案列表是反馈，不是选项。 */
@@ -670,6 +911,86 @@
     });
   }
 
+  /** Connect 原生选择题的题干/数据表是 answers-wrap 的兄弟，legend 只是题型标题。 */
+  function connectChoiceContent(common, options) {
+    const answers = common.closest('.answers-wrap.multiple-choice, .answers-wrap.check-all-that-apply, .answers-wrap.boolean');
+    if (!answers?.closest('main.l-main')) return null;
+    let prompt = answers.previousElementSibling;
+    while (prompt && !prompt.matches('.question-wrap')) {
+      // 不跨过另一组选项去借用上一题的题干。
+      if (prompt.matches('.answers-wrap')) { prompt = null; break; }
+      prompt = prompt.previousElementSibling;
+    }
+    let stem = '';
+    if (prompt && isVisible(prompt)) {
+      const copy = prompt.cloneNode(true);
+      const originals = [prompt, ...prompt.querySelectorAll('*')];
+      const clones = [copy, ...copy.querySelectorAll('*')];
+      originals.forEach((node, index) => {
+        const style = node.ownerDocument.defaultView.getComputedStyle(node);
+        if (node.matches('script,style,noscript,input,textarea,select,[hidden],[aria-hidden="true"],.t-hidden,._visuallyHidden,.gaspar_audio__container,.__mas_select_hint') ||
+            style.display === 'none' || style.visibility === 'hidden') {
+          if (index === 0) copy.textContent = '';
+          else clones[index].remove();
+        }
+      });
+      // 即使原页面没有标签间空白，也保留表格的行列边界，避免名称和金额粘连。
+      copy.querySelectorAll('p,div,br,table,thead,tbody,tr,th,td,li').forEach(node => {
+        node.before(' '); node.after(' ');
+      });
+      stem = norm(copy.textContent);
+    }
+    const issues = !stem || /^(?:multiple choice|check all that apply|true or false|required\s*:?)[.!\s]*$/i.test(stem)
+      ? ['Connect 选择题缺少对应的完整题干，请等待页面加载后重新扫描'] : [];
+    const cata = answers.matches('.check-all-that-apply') && !!options;
+    if (cata) {
+      const inputs = Array.from(answers.querySelectorAll('input[type="checkbox"]'));
+      const rows = options.map(option => option.input?.closest('li.answer-wrap--cata'));
+      const complete = inputs.length === options.length && new Set(rows).size === options.length && options.every((option, index) => {
+        const row = rows[index], input = option.input, state = row?.querySelector(':scope > .answer__span--cata');
+        const label = input && labelElementFor(input);
+        return input?.matches('input.answer--cata') && row?.closest('.answers-wrap') === answers &&
+          row.querySelectorAll('input').length === 1 && state?.contains(input) &&
+          label?.closest('li.answer-wrap--cata') === row && [row,state,label].every(node =>
+            isVisible(node) && !node.closest('[hidden],[aria-hidden="true"]') &&
+            node.ownerDocument.defaultView.getComputedStyle(node).visibility !== 'hidden');
+      });
+      if (!complete) issues.push('Connect 多选题的选项行、状态或作答控件缺失、隐藏或无法唯一对应');
+      // The Ember action belongs to the li. Clicking its label also activates the
+      // input, bubbling a second click to the same action and undoing the save.
+      options.forEach((option, index) => { if (rows[index]) option.clickTarget = rows[index]; });
+    }
+    return {stem, container: answers, connectChoicePrompt: prompt, incomplete:issues.length > 0, issues,
+      ...(cata ? {kind:'connect-cata'} : {})};
+  }
+
+  /** Connect True/False uses Ember buttons, without radio inputs or ARIA roles. */
+  function connectBooleanQuestions(root, includeReadOnly) {
+    return Array.from(root.querySelectorAll('main.l-main .answers-wrap.boolean')).flatMap(container => {
+      if (!isVisible(container) || container.closest('[hidden],[aria-hidden="true"]') ||
+          container.ownerDocument.defaultView.getComputedStyle(container).visibility === 'hidden') return [];
+      const buttons = Array.from(container.querySelectorAll('button.answer--boolean'));
+      const options = buttons.filter(button => isVisible(button) && !button.closest('[hidden],[aria-hidden="true"]') &&
+        button.ownerDocument.defaultView.getComputedStyle(button).visibility !== 'hidden').map((button, index) => {
+        const copy = button.cloneNode(true);
+        copy.querySelectorAll('.t-hidden,[hidden],[aria-hidden="true"],.__mas_select_hint').forEach(node => node.remove());
+        const label = text(copy);
+        return {letter:LETTERS[index], text:label, raw:label, input:null, clickTarget:button};
+      });
+      const readOnly = buttons.some(button => button.disabled || button.getAttribute('aria-disabled') === 'true');
+      if (readOnly && !includeReadOnly) return [];
+      const content = connectChoiceContent(container);
+      const issues = [...content.issues];
+      if (buttons.length !== 2 || options.length !== 2 ||
+          new Set(options.map(option => option.text.toLowerCase())).size !== 2 ||
+          options.some(option => !/^(true|false)$/i.test(option.text))) {
+        issues.push('Connect 判断题的 True/False 按钮缺失、隐藏或无法唯一识别');
+      }
+      return [{...content, hash:hashOf(content.stem + '::connect-boolean::' + options.map(option => option.text).join('||')),
+        type:'single', kind:'connect-boolean', readOnly, incomplete:issues.length > 0, issues, options}];
+    });
+  }
+
   /** Canvas Classic 把题干放在独立 .question_text 中，不能从包含分数/反馈的整块区域取文字。 */
   function canvasContent(common, options) {
     const question = common.closest(CANVAS_QUESTION);
@@ -708,7 +1029,7 @@
     // 同源 Connect 由外层统一读取和作答，避免 iframe 的第二套求解器重复执行。
     if (root === document && isDelegatedConnectFrame()) return [];
     const raw = [].concat(inputGroups(root, !!(opts && opts.includeReadOnly)), ariaGroups(root), letteredGroups(root));
-    const questions = [].concat(connectFrameQuestions(root, !!opts?.includeReadOnly), mcgrawTextQuestions(root, !!(opts && opts.includeReadOnly)), canvasNumericQuestions(root, !!(opts && opts.includeReadOnly)), canvasMatchingQuestions(root, !!(opts && opts.includeReadOnly)), sageMatchingQuestions(root, !!(opts && opts.includeReadOnly)));
+    const questions = [].concat(connectBooleanQuestions(root, !!opts?.includeReadOnly), connectFrameQuestions(root, !!opts?.includeReadOnly), mcgrawMatchingQuestions(root, !!opts?.includeReadOnly), mcgrawTextQuestions(root, !!(opts && opts.includeReadOnly)), canvasNumericQuestions(root, !!(opts && opts.includeReadOnly)), canvasMatchingQuestions(root, !!(opts && opts.includeReadOnly)), sageMatchingQuestions(root, !!(opts && opts.includeReadOnly)));
     const usedContainers = new Set();
 
     for (const g of raw) {
@@ -729,24 +1050,26 @@
       const cid = idFor(common);
       if (usedContainers.has(cid)) continue;
 
-      const canvas = canvasContent(common, options);
-      const stem = canvas ? canvas.stem : findStem(
+      const content = canvasContent(common, options) || connectChoiceContent(common, options);
+      const stem = content ? content.stem : findStem(
         common,
         options.map((o) => o.raw || o.text),
         g.optionEls
       );
       // 过滤掉页面上那些「只是长得像选择题」的 UI 开关
-      if (stem.length < 8 && options.length < 3 && !visualsIn(canvas ? canvas.container.querySelector('.question_text') : common).length) continue;
+      if (!content?.incomplete && stem.length < 8 && options.length < 3 && !visualsIn(content ? content.container.querySelector('.question_text') : common).length) continue;
 
       usedContainers.add(cid);
       questions.push({
         hash: hashOf(stem + '::' + options.map((o) => o.text).join('||')),
         stem,
         type: g.type,
-        container: canvas ? canvas.container : common,
+        container: content ? content.container : common,
+        ...(content && 'connectChoicePrompt' in content ? {connectChoicePrompt:content.connectChoicePrompt} : {}),
+        ...(content?.kind ? {kind:content.kind} : {}),
         readOnly: options.some((o) => o.input && (o.input.disabled || o.input.readOnly || o.input.getAttribute('aria-disabled') === 'true')),
-        incomplete: !!(canvas && canvas.incomplete),
-        issues: canvas ? canvas.issues : [],
+        incomplete: !!content?.incomplete,
+        issues: content ? content.issues : [],
         options
       });
     }
@@ -780,5 +1103,5 @@
     return questions.map(attachVisuals);
   }
 
-  window.__MCQ_DETECTOR__ = { collect, text, norm, isVisible, LETTERS, connectCellText, connectMenuFor, isDelegatedConnectFrame, refreshConnectChoices };
+  window.__MCQ_DETECTOR__ = { collect, text, norm, isVisible, LETTERS, connectCellText, connectCellReadOnly, connectMenuFor, isDelegatedConnectFrame, refreshConnectChoices };
 })();

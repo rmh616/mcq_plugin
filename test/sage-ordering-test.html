@@ -1,0 +1,101 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Sage ordering dropdown regression</title>
+<link rel="stylesheet" href="../content/overlay.css">
+<style>body{font:14px/1.5 sans-serif;margin:24px}.choice{margin:12px}.pass{color:green}.fail{color:red}select{min-width:200px}</style>
+<div id="verdict">Running…</div><pre id="out"></pre><main id="page"></main>
+<script>
+const listeners=[],requests=[],events=[],settings={apiKey:'fake',mode:'highlight',actionDelay:0,submitDelay:0,pageTimeout:1000,concurrency:2};
+const targets=['executive level officers','department managers','operational employees'];
+let fixture,submits=0,nexts=0,replyMode='normal',chain=false,mutateEarlier=false;
+window.chrome={storage:{local:{get:async()=>({mcqSettings:settings})}},runtime:{onMessage:{addListener:fn=>listeners.push(fn)},sendMessage(msg,cb){
+ let reply={ok:true};
+ if(msg.type==='MCQ_SESSION_GET')reply={session:null};
+ if(msg.type==='MCQ_SOLVE'){
+  requests.push(msg.payload);
+  const position=Number(msg.payload.stem.match(/Select ONLY position (\d+) of 3/)?.[1]);
+  const answer=msg.payload.options.find(option=>option.text===targets[replyMode==='duplicate'?0:position-1]);
+  reply={ok:true,letters:replyMode==='multiple'?['A','B']:[answer?.letter||'Z'],confidence:1,reason:'local ordering stub'};
+ }
+ if(msg.type==='MAS_HIGHLIGHTS_SET')for(const fn of listeners)fn({type:'MAS_HIGHLIGHTS',payload:msg.payload},{},()=>{});
+ if(cb)cb(reply);return Promise.resolve(reply);
+}}};
+const send=type=>new Promise(resolve=>listeners[0]({type},{},resolve));
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function run(){await send('MCQ_START');await sleep(20);for(let n=0;n<160&&__MCQ_DEBUG__.state.running;n++)await sleep(50)}
+const page=document.getElementById('page');
+const selects=()=>[...page.querySelectorAll('.vantage-answer-select')];
+function render(second=false){
+ page.innerHTML='<form>'+fixture+'<button type="submit" class="btn-disabled">Submit</button></form><select id="theme"><option>Light</option><option>Dark</option></select>';
+ if(second)page.querySelector('.question-area p').textContent+=' (Second local question.)';
+ page.querySelector('form').onsubmit=event=>{
+  event.preventDefault();submits++;selects().forEach(el=>el.disabled=true);
+  if(chain&&!second){page.innerHTML='<p>Answer saved (local feedback).</p>';const next=document.createElement('button');next.textContent='Next';next.type='button';next.onclick=()=>{nexts++;render(true)};page.append(next)}
+ };
+ selects().forEach((select,index)=>{
+  select.addEventListener('input',()=>events.push([index,'input']));
+  select.addEventListener('change',()=>{
+   events.push([index,'change']);
+   if(selects().every(el=>el.value!=='0')){
+    page.querySelector('button').classList.remove('btn-disabled');
+    if(mutateEarlier){selects()[0].value='0';mutateEarlier=false}
+   }
+  });
+ });
+}
+const key=type=>document.dispatchEvent(new KeyboardEvent(type,{key:'p',code:'KeyP',ctrlKey:true,altKey:true,bubbles:true,cancelable:true}));
+</script><script src="../content/detector.js"></script><script src="../content/solver.js"></script><script>
+(async()=>{
+ const checks=[],check=(name,ok)=>checks.push([name,!!ok]),D=__MCQ_DETECTOR__;
+ try{
+  fixture=await(await fetch('./sage-ordering-fixture.html')).text();render();
+  let qs=D.collect();
+  check('Actual attachment yields three ordering positions',qs.length===3&&qs.every(q=>q.kind==='ordering'&&q.orderingTotal===3&&!q.incomplete));
+  check('Each request retains direction and explicit unique position',qs.every((q,i)=>q.stem.startsWith('Place these titles in order, from the highest level of authority to the lowest level of authority.')&&q.stem.includes('use each item exactly once')&&q.stem.endsWith('Select ONLY position '+(i+1)+' of 3 in the requested order.')));
+  check('Only real options, exact text and row values retained',qs.every(q=>q.options.map(o=>o.text).join('|')==='department managers|executive level officers|operational employees'&&q.options.map(o=>o.value).join('|')==='1386284450|1386284449|1386284451'));
+  check('Rows have distinct hashes and unrelated dropdown is excluded',new Set(qs.map(q=>q.hash)).size===3&&qs.every(q=>q.answerSelect.id!=='theme'));
+  const hashes=qs.map(q=>q.hash);selects()[0].value='1386284449';
+  check('Selection state does not alter hashes',D.collect().every((q,i)=>q.hash===hashes[i]));selects()[0].value='0';
+  const scan=await send('MCQ_SCAN'),shadow=document.getElementById('__mcq_panel_host').shadowRoot;
+  check('Scan labels ordering positions clearly',scan.count===3&&shadow.getElementById('meta').textContent.includes('3 个排序位置')&&[...shadow.querySelectorAll('.pick')].every(el=>el.textContent==='排序'));
+  check('Scan never selects or submits',selects().every(el=>el.value==='0')&&submits===0);
+  await run();
+  check('Highlight requests each position independently',requests.length===3&&__MCQ_DEBUG__.state.stats.answered===3&&requests.every(q=>q.type==='single'&&q.options.length===3&&!JSON.stringify(q).includes('1386284')));
+  check('Highlight suggestions show the corresponding ordered title',selects().every((el,i)=>el.nextElementSibling.textContent==='建议：'+targets[i]));
+  check('Highlight leaves values and Submit untouched',selects().every(el=>el.value==='0')&&submits===0);
+  key('keydown');await sleep(30);
+  check('Held shortcut reveals ordering suggestions',selects().every(el=>getComputedStyle(el.nextElementSibling).display!=='none'));key('keyup');
+  check('Released shortcut hides ordering suggestions',selects().every(el=>getComputedStyle(el.nextElementSibling).display==='none'));
+  render();settings.mode='select';events.length=0;await run();
+  check('Select mode fills every actual value in the right order',selects().every((el,i)=>el.selectedOptions[0].textContent===targets[i]));
+  check('Every dropdown emits input and change',selects().every((el,i)=>events.some(([row,type])=>row===i&&type==='input')&&events.some(([row,type])=>row===i&&type==='change')));
+  check('All selected rows unlock Submit without submitting in select mode',!page.querySelector('button').classList.contains('btn-disabled')&&submits===0);
+  render();settings.mode='submit';await run();
+  check('Submit mode submits once after all positions are filled',submits===1&&selects().every(el=>el.disabled));
+  check('Completed ordering does not time out',!__MCQ_DEBUG__.state.running&&__MCQ_DEBUG__.state.stats.timeouts===0);
+  const beforeReadonly=requests.length;
+  check('Read-only rows remain scanable but not answerable',D.collect().length===0&&D.collect(document,{includeReadOnly:true}).length===3);await run();
+  check('Read-only page does not call the model again',requests.length===beforeReadonly&&submits===1);
+  render();replyMode='duplicate';await run();
+  check('Repeated titles across positions block submission immediately',submits===1&&!__MCQ_DEBUG__.state.running&&shadow.getElementById('meta').textContent.includes('排序答案重复'));
+  render();replyMode='multiple';await run();
+  check('Multiple answers for one position cannot fill or submit',submits===1&&selects().every(el=>el.value==='0')&&__MCQ_DEBUG__.state.stats.failed===3);replyMode='normal';
+  render();selects()[0].addEventListener('change',()=>selects()[0].value='0');await run();
+  check('Rejected dropdown write blocks submission',submits===1&&selects()[0].value==='0');
+  render();mutateEarlier=true;await run();
+  check('Later change clearing an earlier row blocks submission',submits===1&&selects()[0].value==='0'&&shadow.getElementById('meta').textContent.includes('下拉选择'));
+  render();page.querySelector('.label').remove();await run();
+  check('Missing rank label marks every row incomplete and blocks submission',D.collect().every(q=>q.incomplete)&&submits===1);
+  render();page.querySelectorAll('.label')[1].textContent='1';
+  check('Duplicate rank labels are rejected',D.collect().every(q=>q.incomplete));
+  render();selects()[0].options[2].value=selects()[0].options[1].value;
+  check('Duplicate option values are rejected',D.collect()[0].incomplete);
+  render();selects()[0].options[1].remove();
+  check('Missing ordering candidate is rejected',D.collect()[0].incomplete);
+  render();selects()[2].closest('.choice').hidden=true;await run();
+  check('Hidden missing position cannot submit the partial order',submits===1);
+  render();chain=true;await run();
+  check('Ordering Submit then feedback Next continues into the next question',submits===3&&nexts===1&&__MCQ_DEBUG__.state.stats.answered===6&&__MCQ_DEBUG__.state.stats.timeouts===0);
+ }catch(error){check('No test exception: '+error.stack,false)}
+ document.getElementById('verdict').innerHTML=checks.map(([name,ok])=>'<div class="'+(ok?'pass':'fail')+'">'+(ok?'PASS':'FAIL')+' — '+name+'</div>').join('');
+ document.getElementById('out').textContent=JSON.stringify({checks,apiCalls:requests.length,submits,nexts,events},null,2);window.__TEST_DONE__=true;
+})();
+</script></html>

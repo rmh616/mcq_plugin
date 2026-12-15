@@ -1,0 +1,50 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Screenshot panel masking</title>
+<style>body{margin:0}.pass{color:green}.fail{color:red}#verdict,#out{position:fixed;right:0;top:0}</style>
+<div id="verdict">运行中…</div><pre id="out"></pre>
+<script>
+const listeners=[];
+let panelColor='red',captures=0,zoom=1.0000001192092896,offsetX=0,offsetY=0,changeViewport=false;
+Object.defineProperty(visualViewport,'scale',{configurable:true,get:()=>zoom});
+Object.defineProperty(visualViewport,'offsetLeft',{configurable:true,get:()=>offsetX});
+Object.defineProperty(visualViewport,'offsetTop',{configurable:true,get:()=>offsetY});
+const host=document.createElement('div');host.id='__mcq_panel_host';document.body.append(host);
+const shadow=host.attachShadow({mode:'open'});shadow.innerHTML='<style>.wrap{position:fixed;left:80px;top:100px;width:120px;height:80px;background:red}</style><div class="wrap">Old answer</div>';
+const storage={async get(){return {};},async set(){},async remove(){}};
+window.chrome={storage:{local:storage,session:storage},runtime:{onMessage:{addListener:fn=>listeners.push(fn)},onInstalled:{addListener(){}}},
+ scripting:{async executeScript(config){return [{result:config.func(...config.args)}];}},
+ tabs:{onRemoved:{addListener(){}},async get(){return {active:true,url:location.href,windowId:1};},async captureVisibleTab(){
+  captures++;
+  const canvas=document.createElement('canvas');canvas.width=innerWidth*2;canvas.height=innerHeight*2;
+  const ctx=canvas.getContext('2d');ctx.fillStyle='#00aa00';ctx.fillRect(0,0,canvas.width,canvas.height);
+  const scale=Math.abs(zoom-1)<0.00001?1:zoom;
+  ctx.fillStyle=panelColor;ctx.fillRect((80-offsetX)*2*scale,(100-offsetY)*2*scale,120*2*scale,80*2*scale);
+  if(changeViewport)offsetX+=5;
+  return canvas.toDataURL('image/png');
+ }}};
+const send=()=>new Promise(resolve=>listeners[0]({type:'MAS_CAPTURE_VIEWPORT'},{tab:{id:1},frameId:0,url:location.href},resolve));
+async function pixels(dataUrl){const image=await createImageBitmap(await(await fetch(dataUrl)).blob());const canvas=new OffscreenCanvas(image.width,image.height);const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);image.close();return ctx;}
+</script><script src="../background.js"></script><script>
+(async()=>{
+ const checks=[],check=(name,ok)=>checks.push([name,!!ok]);
+ try{
+  const first=await send();check('真实PNG遮罩编码成功',first.ok&&captures===1);
+  const ctx=await pixels(first.dataUrl),rgb=(x,y)=>[...ctx.getImageData(x,y,1,1).data].slice(0,3).join(',');
+  check('2倍缩放下插件内容像素被遮掉',rgb(180,220)==='241,245,249');
+  check('面板阴影范围也被遮掉',rgb(120,160)==='241,245,249');
+  check('面板外的题目图像保持原像素',rgb(20,20)==='0,170,0'&&rgb(450,200)==='0,170,0');
+  check('本地面板仍可见且内容未改动',getComputedStyle(host).visibility==='visible'&&shadow.querySelector('.wrap').textContent==='Old answer');
+  panelColor='blue';shadow.querySelector('.wrap').textContent='New answer';const second=await send();
+  check('仅面板答案变化不会改变截图摘要',second.ok&&second.digest===first.digest);
+  host.style.display='none';const hidden=await send();
+  check('面板隐藏时不遮掉该区域原始画面',hidden.ok&&[...(await pixels(hidden.dataUrl)).getImageData(180,220,1,1).data].slice(0,3).join(',')==='0,0,255');
+  host.style.display='';zoom=1.5;offsetX=40;offsetY=30;
+  const scaled=await send();check('稳定缩放和偏移下整页截屏成功',scaled.ok);
+  const scaledCtx=await pixels(scaled.dataUrl);
+  check('缩放偏移后仍正确遮住面板且保留题目像素',[...scaledCtx.getImageData(140,230,1,1).data].slice(0,3).join(',')==='241,245,249'&&[...scaledCtx.getImageData(20,20,1,1).data].slice(0,3).join(',')==='0,170,0');
+  changeViewport=true;const changed=await send();
+  check('截图期间视口偏移变化仍拒绝返回结果',!changed.ok&&!changed.dataUrl);changeViewport=false;
+ }catch(error){checks.push(['异常：'+error.stack,false]);}
+ document.getElementById('verdict').innerHTML=checks.map(([name,ok])=>'<div class="'+(ok?'pass':'fail')+'">'+(ok?'PASS':'FAIL')+' — '+name+'</div>').join('');
+ document.getElementById('out').textContent=checks.filter(x=>!x[1]).map(x=>x[0]).join('\n');window.__TEST_DONE__=true;
+})();
+</script></html>

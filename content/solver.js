@@ -22,18 +22,21 @@
     apiKey: '',
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini',
-    mode: 'submit', // 'highlight' | 'select' | 'submit'
+    mode: 'submit', // 'highlight' | 'select' | 'submit' | 'screenshot'
     actionDelay: 700,
     submitDelay: 1500,
     pageTimeout: 8000,
     maxRounds: 50,
     concurrency: 2,
+    screenshotInterval: 5000,
+    screenshotSteps: false,
     useCache: true,
     extraPrompt: ''
   };
 
   const state = {
     running: false,
+    runEpoch: 0,
     settings: { ...DEFAULTS },
     done: new Set(), // 已处理过的题目 hash
     stats: { asked: 0, answered: 0, failed: 0, rounds: 0, timeouts: 0 }
@@ -114,7 +117,7 @@
   function collectEfficiently(opts) {
     invalidateCanvas(canvasObserver.takeRecords());
     const containers = Array.from(document.querySelectorAll(CANVAS_CACHE_SELECTOR));
-    if (!containers.length || document.querySelector('.question-area[id^="matchingType"], awd-probe .awd-probe-type-fill_in_the_blank, .worksheet__main iframe.external[title="Assessment Tool iFrame"]')) {
+    if (!containers.length || document.querySelector('.question-area[id^="matchingType"], .question-area[id^="orderingType"], awd-probe .awd-probe-type-fill_in_the_blank, .worksheet__main iframe.external[title="Assessment Tool iFrame"]')) {
       canvasCache.clear(); dirtyCanvas.clear();
       scanStats.fullScans++;
       return D.collect(document, opts);
@@ -130,6 +133,20 @@
       : collectEfficiently({ includeReadOnly: true });
     const valid = matches.filter(item => item.hash === q.hash && !item.incomplete);
     return valid.find(item => item.container === q.container) || (valid.length === 1 ? valid[0] : null);
+  }
+
+  function questionControlsCurrent(q) {
+    const current=liveQuestion(q);
+    if (!current || current.container!==q.container) return false;
+    if (q.answerDropZone) return !current.readOnly && current.groupContainer===q.groupContainer && !!current.answerDropZone &&
+      current.options.length===q.options.length && q.options.every((option,i)=>option.dragKey===current.options[i].dragKey);
+    if (q.answerNumberCell) return current.answerNumberCell===q.answerNumberCell;
+    if (q.answerTextCell) return current.answerTextCell===q.answerTextCell;
+    if (q.answerCell) return current.answerCell===q.answerCell;
+    if (q.answerSelect) return current.answerSelect===q.answerSelect;
+    if (q.answerInputs) return current.answerInputs?.length===q.answerInputs.length && q.answerInputs.every((input,i)=>input===current.answerInputs[i]);
+    if (q.answerInput) return current.answerInput===q.answerInput;
+    return current.options.length===q.options.length && q.options.every((option,i)=>option.input===current.options[i].input && option.clickTarget===current.options[i].clickTarget);
   }
 
   function cancelOnePick() {
@@ -156,7 +173,7 @@
   }
 
   function pickableMcq(q) {
-    return !q.readOnly && !q.incomplete && !q.answerCell && (!q.answerSelect || q.container.matches('.question.matching_question')) &&
+    return !q.readOnly && !q.incomplete && !q.answerCell && !q.answerDropZone && (!q.answerSelect || q.container.matches('.question.matching_question')) &&
       (q.type === 'single' || q.type === 'multi') && q.options.length >= 2;
   }
 
@@ -201,6 +218,10 @@
             if (isSelected(option) === checked) continue;
             if (option.selectOption) {
               await clickOption(option, () => epoch === onePickEpoch && !document.hidden);
+            } else if (current.kind === 'connect-cata') {
+              if (!await setConnectCataOption(option, checked, () => epoch === onePickEpoch && !document.hidden && questionControlsCurrent(q))) {
+                throw new Error('站点未保存多选状态，请手动检查该题');
+              }
             } else if (option.input) {
               const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked').set;
               setter.call(option.input, checked);
@@ -386,7 +407,7 @@
             if (epoch !== highlightEpoch) return;
             const valid = res.ok && (q.type === 'text' ? textValues(q, res.values) !== null : q.type === 'numeric'
               ? numericValue(res.value) !== null
-              : Array.isArray(res.letters) && res.letters.length > 0 && (!(q.answerSelect || q.answerCell) || res.letters.length === 1) && res.letters.every(letter => q.options.some(o => o.letter === letter && !o.unavailable)));
+              : Array.isArray(res.letters) && res.letters.length > 0 && (!(q.answerSelect || q.answerCell || q.answerDropZone) || res.letters.length === 1) && res.letters.every(letter => q.options.some(o => o.letter === letter && !o.unavailable)));
             if (!valid) {
               highlightStatus.error = res.error || '模型没有给出可用答案';
               continue;
@@ -476,6 +497,18 @@
   // ---------------- 悬浮面板（仅顶层 frame） ----------------
 
   let panel = null;
+  let screenshotEpoch = 0;
+  let screenshotTimer = null;
+  if (IS_TOP) chrome.storage.onChanged?.addListener((changes, area) => {
+    if (area === 'local' && changes.mcqSettings) {
+      state.settings.screenshotSteps = changes.mcqSettings.newValue?.screenshotSteps === true;
+    }
+  });
+  const screenshotView = () => JSON.stringify([location.href, innerWidth, innerHeight, scrollX, scrollY,
+    window.visualViewport?.offsetLeft, window.visualViewport?.offsetTop, window.visualViewport?.width, window.visualViewport?.height, window.visualViewport?.scale]);
+  window.addEventListener('pagehide', () => {
+    if (state.running && state.settings.mode === 'screenshot') stop(null, true);
+  });
 
   function buildPanel() {
     if (!IS_TOP || panel) return panel;
@@ -519,6 +552,12 @@
         .pick.err  { background: #dc2626; }
         .pick.step { background: #475569; }
         .why { color: #64748b; font-size: 11.5px; white-space: pre-line; overflow-wrap: anywhere; }
+        .row.screenshot .pick { display: block; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 4px; }
+        .steps { color: #334155; font-size: 12px; }
+        .steps summary { cursor: pointer; font-weight: 600; }
+        .steps ol { margin: 4px 0; padding-left: 24px; }
+        .steps li { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+        .steps li::marker { color: #2563eb; font-weight: 600; }
         .empty { padding: 14px 11px; color: #94a3b8; font-size: 12px; text-align: center; }
       </style>
       <div class="wrap">
@@ -536,6 +575,7 @@
 
     const $ = (id) => shadow.getElementById(id);
     $('close').onclick = () => {
+      if (state.running && state.settings.mode === 'screenshot') stop('已关闭截屏面板', true);
       host.remove();
       panel = null;
     };
@@ -577,7 +617,7 @@
     }
   }
 
-  /** entry = { level?: 'ok'|'warn'|'err'|'step', stem, pick, why } */
+  /** entry = { level?: 'ok'|'warn'|'err'|'step', stem, pick, why, screenshot?, steps? } */
   function log(entry) {
     if (!IS_TOP) {
       chrome.runtime.sendMessage({ type: 'MCQ_RELAY', payload: { kind: 'log', entry } });
@@ -589,11 +629,27 @@
     if (empty) empty.remove();
     const row = document.createElement('div');
     row.className = 'row';
+    if (entry.screenshot) row.classList.add('screenshot');
     const cls = ['err', 'warn', 'step'].includes(entry.level) ? entry.level : '';
     row.innerHTML = `<div class="q"></div><div class="a"><span class="pick ${cls}"></span><span class="why"></span></div>`;
     row.querySelector('.q').textContent = entry.stem || '';
     row.querySelector('.pick').textContent = entry.pick || '?';
     row.querySelector('.why').textContent = entry.why || '';
+    if (entry.screenshot && entry.steps?.length) {
+      const details = document.createElement('details');
+      details.className = 'steps';
+      details.open = true;
+      const summary = document.createElement('summary');
+      summary.textContent = '解题步骤';
+      const list = document.createElement('ol');
+      for (const step of entry.steps) {
+        const item = document.createElement('li');
+        item.textContent = step;
+        list.appendChild(item);
+      }
+      details.append(summary, list);
+      row.appendChild(details);
+    }
     box.appendChild(row);
     box.scrollTop = box.scrollHeight;
   }
@@ -609,8 +665,8 @@
       });
       return;
     }
-    if (q.answerSelect || q.answerCell) {
-      const control = q.answerSelect || q.answerCell;
+    if (q.answerSelect || q.answerCell || q.answerDropZone) {
+      const control = q.answerSelect || q.answerCell || q.answerDropZone;
       control.classList.remove('__mcq_pick', '__mcq_pick_warn', '__mcq_scan');
       selectHints.get(control)?.remove();
       selectHints.delete(control);
@@ -633,15 +689,16 @@
         const hint = document.createElement('span');
         hint.className = '__mas_select_hint' + (lowConf ? ' __mas_select_hint_warn' : '');
         hint.textContent = '建议：' + answers[index];
-        input.insertAdjacentElement('afterend', hint);
+        if (q.answerTextCell) input.append(hint);
+        else input.insertAdjacentElement('afterend', hint);
         selectHints.set(input, hint);
       });
       return;
     }
-    if (q.answerSelect || q.answerCell) {
+    if (q.answerSelect || q.answerCell || q.answerDropZone) {
       const option = q.options.find(o => o.letter === letters[0]);
       if (!option) return;
-      const control = q.answerSelect || q.answerCell;
+      const control = q.answerSelect || q.answerCell || q.answerDropZone;
       control.classList.add(lowConf ? '__mcq_pick_warn' : '__mcq_pick');
       const hint = document.createElement('span');
       hint.className = '__mas_select_hint' + (lowConf ? ' __mas_select_hint_warn' : '');
@@ -724,11 +781,13 @@
     if (!Array.isArray(values) || values.length !== q.answerInputs.length) return null;
     const answers = values.map(value => typeof value === 'string' ? value.trim() : null);
     return answers.every((answer, index) => answer && answer.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(answer) &&
-      (q.answerInputs[index].maxLength < 0 || answer.length <= q.answerInputs[index].maxLength)) ? answers : null;
+      (q.answerTextCell || q.answerInputs[index].maxLength < 0 || answer.length <= q.answerInputs[index].maxLength)) ? answers : null;
   }
 
   function textAnswerMatches(q, values) {
     const answers = textValues(q, values), current = liveQuestion(q);
+    if (q.answerTextCell) return !!answers && !!current && !current.readOnly && !current.incomplete &&
+      current.answerTextCell === q.answerTextCell && D.connectCellText(q.answerTextCell) === answers[0];
     return !!answers && !!current && !current.readOnly && !current.incomplete &&
       current.answerInputs?.length === q.answerInputs.length && current.answerInputs.every((input, index) =>
         input === q.answerInputs[index] && !isDisabled(input) && !input.readOnly && input.value === answers[index] && input.checkValidity());
@@ -736,6 +795,12 @@
 
   async function applyTextAnswer(q, values) {
     const answers = textValues(q, values);
+    if (q.answerTextCell) {
+      if (!answers) return false;
+      const task = connectChoiceQueue.then(() => applyConnectTextAnswer(q,answers[0]));
+      connectChoiceQueue = task.catch(() => {});
+      return task;
+    }
     const stillCurrent = () => {
       const current = liveQuestion(q);
       return state.running && current && !current.readOnly && !current.incomplete &&
@@ -785,8 +850,17 @@
   function isSelected(opt) {
     if (opt.connectCell) return D.connectCellText(opt.connectCell) === opt.value;
     if (opt.selectOption) return opt.clickTarget.value === opt.value;
+    if (opt.input?.matches('main.l-main .answers-wrap.check-all-that-apply input.answer--cata')) {
+      const row = opt.input.closest('li.answer-wrap--cata');
+      const rendered = row?.querySelector(':scope > .answer__span--cata');
+      if (!rendered) return null;
+      const checked = rendered.classList.contains('is-checked'), empty = rendered.classList.contains('not-selected');
+      // The input alone can be toggled without the site's model accepting it.
+      return checked !== empty && opt.input.checked === checked ? checked : null;
+    }
     if (opt.input) return !!opt.input.checked;
     const t = opt.clickTarget;
+    if (t.matches('main.l-main .answers-wrap.boolean button.answer--boolean')) return t.classList.contains('is-selected');
     const aria = t.getAttribute('aria-checked') || t.getAttribute('aria-selected');
     if (aria != null) return aria === 'true';
     if (SELECTED_CLASS.test(t.className || '')) return true;
@@ -794,6 +868,12 @@
   }
 
   function verifySelection(q, letters) {
+    if (q.answerDropZone) return matchingAnswerMatches(q, letters);
+    if (q.kind === 'connect-boolean') return letters.length === 1 && q.options.some(option => option.letter === letters[0]) &&
+      q.options.every(option => isSelected(option) === letters.includes(option.letter));
+    if (q.kind === 'connect-cata') return letters.length > 0 && new Set(letters).size === letters.length &&
+      letters.every(letter => q.options.some(option => option.letter === letter)) &&
+      q.options.every(option => isSelected(option) === letters.includes(option.letter));
     let anyKnown = false;
     for (const letter of letters) {
       const opt = q.options.find((o) => o.letter === letter);
@@ -805,9 +885,29 @@
     return anyKnown ? true : null;
   }
 
+  async function setConnectCataOption(option, checked, canClick) {
+    const current=()=>canClick() && option.input?.isConnected && !isDisabled(option.input) &&
+      option.clickTarget.matches('li.answer-wrap--cata') && D.isVisible(option.clickTarget);
+    if (!current()) return false;
+    if (isSelected(option)===checked) return true;
+    if (isSelected(option)===null) return false;
+    try {option.clickTarget.scrollIntoView({block:'center',behavior:'smooth'});}catch(_){}
+    await sleep(120);
+    if (!current()) return false;
+    realClick(option.clickTarget);
+    // Wait for the site's render/save handler. Never force checked or send a
+    // second toggle when the first click failed or is still being rendered.
+    for (let attempt=0; attempt<20 && current() && isSelected(option)!==checked; attempt++) await sleep(50);
+    return current() && isSelected(option)===checked;
+  }
+
   async function clickOption(opt, canClick) {
     if (canClick && !canClick()) return;
     if (!opt.clickTarget.isConnected) return;
+    if (opt.input?.matches('main.l-main .answers-wrap.check-all-that-apply input.answer--cata')) {
+      await setConnectCataOption(opt, true, canClick || (()=>state.running));
+      return;
+    }
     if (opt.selectOption) {
       if (isDisabled(opt.clickTarget) || !opt.selectOption.isConnected || opt.selectOption.disabled) return;
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(opt.clickTarget, opt.value);
@@ -829,10 +929,35 @@
 
   /** 点选答案并校验；必要时重试一次。返回 true/false/null */
   async function applyAnswer(q, letters) {
+    if (q.answerDropZone) return applyMatchingAnswer(q, letters);
+    if (q.kind === 'connect-boolean') {
+      const epoch = state.runEpoch;
+      const current = () => state.running && state.runEpoch === epoch && questionControlsCurrent(q) &&
+        q.options.every(option => D.isVisible(option.clickTarget) && !isDisabled(option.clickTarget));
+      const option = letters.length === 1 && q.options.find(option => option.letter === letters[0]);
+      if (!option || !current()) return false;
+      if (!verifySelection(q, letters)) await clickOption(option, current);
+      // Ember applies is-selected after its render loop; never manufacture selection state.
+      for (let attempt = 0; attempt < 20 && current(); attempt++) {
+        if (verifySelection(q, letters)) return true;
+        await sleep(50);
+      }
+      return false;
+    }
     if (q.answerCell) {
       const task = connectChoiceQueue.then(() => applyConnectAnswer(q, letters));
       connectChoiceQueue = task.catch(() => {});
       return task;
+    }
+    if (q.kind === 'connect-cata') {
+      const epoch=state.runEpoch, wanted=new Set(letters);
+      const current=()=>state.running && state.runEpoch===epoch && questionControlsCurrent(q) &&
+        q.options.every(option=>option.input && !isDisabled(option.input) && D.isVisible(option.clickTarget));
+      if (!letters.length || wanted.size !== letters.length || letters.some(letter=>!q.options.some(option=>option.letter===letter))) return false;
+      for (const option of q.options) {
+        if (!await setConnectCataOption(option,wanted.has(option.letter),current)) return false;
+      }
+      return current() && verifySelection(q,letters);
     }
     if (q.answerSelect) {
       const select = q.answerSelect;
@@ -869,16 +994,79 @@
     return ok;
   }
 
+  function matchingAnswerMatches(q, letters) {
+    const current = liveQuestion(q);
+    const option = letters?.length === 1 && current?.options.find(o => o.letter === letters[0]);
+    if (!option || !questionControlsCurrent(q)) return false;
+    const placed = current.answerDropZone.querySelectorAll('.draggableItem[data-item-key]');
+    return placed.length === 1 && placed[0].getAttribute('data-item-key') === option.dragKey;
+  }
+
+  async function applyMatchingAnswer(q, letters) {
+    const epoch = state.runEpoch;
+    const current = () => state.running && state.runEpoch === epoch && questionControlsCurrent(q);
+    if (!current() || letters.length !== 1) return false;
+    if (matchingAnswerMatches(q, letters)) return true;
+    const live = liveQuestion(q), option = live.options.find(o => o.letter === letters[0]);
+    const source = option?.clickTarget, target = live.answerDropZone;
+    if (!source || !source.draggable || isDisabled(source) || !D.isVisible(source) || !D.isVisible(target)) return false;
+    // Native drag events go through the site's own registered handlers and save state.
+    // Never move answer nodes ourselves: a visual match alone cannot unlock Medium.
+    const win = source.ownerDocument.defaultView;
+    if (!win.DataTransfer || !win.DragEvent) return false;
+    const transfer = new win.DataTransfer();
+    transfer.effectAllowed = 'move';
+    const snapshot = () => JSON.stringify([
+      D.text(q.groupContainer.querySelector(':scope > .prompt')),
+      Array.from(q.groupContainer.querySelectorAll(':scope > .responses-container > .match-row .match-prompt-label')).map(D.text),
+      Array.from(q.groupContainer.querySelectorAll('.draggableItem[data-item-key]')).map(tile =>
+        [tile.getAttribute('data-item-key'), D.text(tile.querySelector('.dragItemContent'))]).sort((a,b)=>a[0].localeCompare(b[0]))
+    ]);
+    const before = snapshot();
+    const dragCurrent = () => state.running && state.runEpoch === epoch && q.container.isConnected && target.isConnected &&
+      q.groupContainer.contains(target) && !q.groupContainer.closest('.awd-probe-mode-studentReview') && snapshot() === before;
+    const fire = (node, type) => {
+      const rect = node.getBoundingClientRect?.() || {left:0,top:0,width:0,height:0};
+      const event = new win.DragEvent(type, {bubbles:true, cancelable:true, composed:true, dataTransfer:transfer,
+        clientX:rect.left + rect.width / 2, clientY:rect.top + rect.height / 2, buttons:type === 'drop' || type === 'dragend' ? 0 : 1});
+      node.dispatchEvent(event);
+      return event;
+    };
+    let started = false;
+    try {
+      source.scrollIntoView({block:'center'});
+      if (!current()) return false;
+      started = true;
+      if (fire(source, 'dragstart').defaultPrevented) return false;
+      await sleep(60); // Allow the drag adapter's scheduled onDragStart/render to finish.
+      if (!dragCurrent()) return false;
+      target.scrollIntoView({block:'center'});
+      fire(target, 'dragenter');
+      fire(target, 'dragover');
+      await sleep(30);
+      if (!dragCurrent()) return false;
+      fire(target, 'drop');
+    } catch (_) { return false; }
+    finally { if (started) { try { fire(source.isConnected ? source : source.ownerDocument, 'dragend'); } catch (_) {} } }
+    for (let attempt=0; attempt<20; attempt++) {
+      if (!state.running || state.runEpoch !== epoch) return false;
+      if (matchingAnswerMatches(q, letters)) return true;
+      await sleep(50);
+    }
+    return false;
+  }
+
   async function applyConnectAnswer(q, letters) {
-    const cell = q.answerCell, doc = cell.ownerDocument;
+    const cell = q.answerCell, doc = cell.ownerDocument, epoch = state.runEpoch;
     const option = letters.length === 1 && q.options.find(o => o.letter === letters[0]);
-    const current = () => state.running && cell.isConnected && liveQuestion(q)?.answerCell === cell &&
-      !cell.classList.contains('td-readOnly') && cell.getAttribute('aria-disabled') !== 'true' && cell.getAttribute('aria-readonly') !== 'true';
+    const current = () => state.running && state.runEpoch === epoch && cell.isConnected &&
+      !D.connectCellReadOnly(cell) && liveQuestion(q)?.answerCell === cell;
     if (!option || !current()) return false;
     selectHints.get(cell)?.remove();
     selectHints.delete(cell);
     if (D.connectCellText(cell) === option.value) return true;
     cell.focus();
+    if (!current()) return false;
     realClick(cell);
     let menu = null;
     for (let attempt=0; attempt<20 && current(); attempt++) {
@@ -897,16 +1085,29 @@
     const matches = items.filter(item => D.norm(item.querySelector('.list_content')?.textContent || '') === option.value);
     if (matches.length !== 1 || D.connectMenuFor(cell,true) !== menu) return false;
     realClick(matches[0]); // 让站点自身 click 处理器更新数据和自动保存，不改 td.textContent。
-    await sleep(Math.max(50,state.settings.actionDelay/2));
-    return current() && D.connectCellText(cell) === option.value;
+    const started = performance.now();
+    while (current() && performance.now() - started < 1500) {
+      if (D.connectCellText(cell) === option.value) return true;
+      await sleep(50);
+    }
+    return false;
   }
 
   async function applyConnectNumericAnswer(q, value) {
-    const cell=q.answerNumberCell,doc=cell.ownerDocument,win=doc.defaultView,answer=numericValue(value);
-    const current=()=>state.running&&cell.isConnected&&!isDisabled(cell)&&!cell.classList.contains('td-readOnly')&&cell.getAttribute('aria-readonly')!=='true'&&liveQuestion(q)?.answerNumberCell===cell;
+    const answer=numericValue(value);
+    return applyConnectEditorAnswer(q,q.answerNumberCell,answer,()=>connectNumericValue(q.answerNumberCell)===answer);
+  }
+
+  async function applyConnectTextAnswer(q, answer) {
+    return applyConnectEditorAnswer(q,q.answerTextCell,answer,()=>D.connectCellText(q.answerTextCell)===answer);
+  }
+
+  async function applyConnectEditorAnswer(q, cell, answer, matches) {
+    const doc=cell.ownerDocument,win=doc.defaultView,epoch=state.runEpoch;
+    const current=()=>state.running&&state.runEpoch===epoch&&cell.isConnected&&!isDisabled(cell)&&!cell.classList.contains('td-readOnly')&&cell.getAttribute('aria-readonly')!=='true'&&questionControlsCurrent(q);
     if(answer===null||!current())return false;
     selectHints.get(cell)?.remove();selectHints.delete(cell);
-    if(connectNumericValue(cell)===answer)return true;
+    if(matches())return true;
     cell.focus();realClick(cell);
     cell.dispatchEvent(new win.MouseEvent('dblclick',{bubbles:true,cancelable:true,view:win}));
     let editor;
@@ -925,7 +1126,7 @@
     if(editor.isConnected)editor.blur();
     const started=performance.now();
     while(current()&&performance.now()-started<1500){
-      if(connectNumericValue(cell)===answer)return true;
+      if(matches())return true;
       await sleep(50);
     }
     return false;
@@ -983,8 +1184,12 @@
   }
 
   function isMcgrawNextButton(el, label) {
-    return el.matches('button') && !!el.closest('awd-navigation-bar awd-question-button-bar') &&
-      /^next\s+question$/i.test(label || D.norm(el.innerText || el.getAttribute('aria-label') || ''));
+    if (!el.matches('button') || !el.closest('awd-navigation-bar awd-question-button-bar')) return false;
+    const text = label || D.norm(el.innerText || el.getAttribute('aria-label') || '');
+    // 旧版直接渲染Next Question；新组件awd-next-button还会显示Next或Continue。
+    // 例外仅限真实题目按钮栏，不能放行阅读、退出、章节或整份作业完成按钮。
+    return /^next\s+question$/i.test(text) ||
+      !!el.closest('awd-next-button') && el.matches('.next-button') && /^(?:next|continue)$/i.test(text);
   }
 
   /**
@@ -995,7 +1200,7 @@
     const { excludeChrome = false, minScore = 1, onlyStart = false } = opts || {};
     const scored = [];
     const seen = new Set();
-    const connectHost = !!document.querySelector('.worksheet__main iframe.external[title="Assessment Tool iFrame"]');
+    const connectHost = isConnectQuestionPage();
     for (const rawEl of document.querySelectorAll(BTN_SELECTOR)) {
       const el = clickableElement(rawEl);
       if (seen.has(el)) continue;
@@ -1007,7 +1212,7 @@
       const label = D.norm(el.innerText || el.value || el.getAttribute('aria-label') || el.title || '');
       if (!label || label.length > 30) continue;
       if (NO_RE.test(label)) continue;
-      if (connectHost && /^(?:submit|check my work)$/i.test(label)) continue; // 不把整份作业交卷当成本题下一步。
+      if (connectHost && (el.matches('.header__exit--submit') || el.closest('#hand-in') || /^(?:submit|check my work)$/i.test(label))) continue; // 不把整份作业交卷当成本题下一步。
       // 标题可能只写 Knowledge Check 7.4，方向信息在 aria-label/title 中。
       // 活动卡片属于复习内容，不能当成下一章测验入口反复重做。
       const description = D.norm((el.getAttribute('aria-label') || '') + ' ' + (el.title || ''));
@@ -1031,7 +1236,7 @@
       // 后续推进排除普通页眉/侧栏按钮；明确的测验入口可在正文按钮缺失时兜底。
       if (excludeChrome && chromeArea && !assessmentEntry) continue;
 
-      let score = confidenceScore || (connectNext ? 16 : mcgrawNext ? 14 : chapterQuiz ? (/^next\b/i.test(label) ? 16 : 10) : GET_STARTED_RE.test(label) ? 12 : GO_EXACT.test(label) ? 10 : knowledgeCheck ? (/^next\b/i.test(label) ? 12 : 8) : GO_LOOSE.test(label) ? 5 : 0);
+      let score = confidenceScore || (connectNext ? 16 : mcgrawNext ? 18 : chapterQuiz ? (/^next\b/i.test(label) ? 16 : 10) : GET_STARTED_RE.test(label) ? 12 : GO_EXACT.test(label) ? 10 : knowledgeCheck ? (/^next\b/i.test(label) ? 12 : 8) : GO_LOOSE.test(label) ? 5 : 0);
       if (!score) continue;
       if (isDisabled(el)) score -= 1; // 可能是「选完才解锁」，别直接淘汰
       if (chromeArea) score -= assessmentEntry ? 4 : 6; // 同名测验入口可兜底，普通导航件继续重罚
@@ -1162,14 +1367,64 @@
     return D.collect().filter((q) => !state.done.has(q.hash));
   }
 
+  function mcgrawPageSnapshot() {
+    const renderer = document.querySelector('awd-probe avalon-probe-renderer') || document.querySelector('awd-probe');
+    const item = renderer?.querySelector('.awd-probe-mode-testing, .awd-probe-mode-studentReview');
+    const questions = D.collect(document, {includeReadOnly:true});
+    return {
+      href:location.href, renderer, probeId:renderer?.getAttribute('data-probe-id') || '', item,
+      mode:item?.classList.contains('awd-probe-mode-studentReview') ? 'review' : item?.classList.contains('awd-probe-mode-testing') ? 'testing' : '',
+      busy:!!renderer && (renderer.getAttribute('aria-busy') === 'true' || Array.from(renderer.querySelectorAll('[aria-busy="true"]')).some(D.isVisible)),
+      questions,
+      controls:questions.map(q => q.answerInputs || (q.answerSelect ? [q.answerSelect] : q.answerInput ? [q.answerInput] : q.options.map(o => o.input || o.clickTarget))),
+      values:questions.map(q => (q.answerInputs || (q.answerSelect ? [q.answerSelect] : q.answerInput ? [q.answerInput] : q.options.map(o => o.input).filter(Boolean)))
+        .map(input => input.type === 'checkbox' || input.type === 'radio' ? input.checked : input.value))
+    };
+  }
+
+  function sameMcgrawSnapshot(a, b) {
+    return a.href === b.href && a.renderer === b.renderer && a.probeId === b.probeId && a.item === b.item && a.mode === b.mode && a.busy === b.busy &&
+      a.questions.length === b.questions.length && a.questions.every((q, i) => q.hash === b.questions[i].hash && q.readOnly === b.questions[i].readOnly && q.incomplete === b.questions[i].incomplete &&
+        a.controls[i].length === b.controls[i].length && a.controls[i].every((node, j) => node === b.controls[i][j]) && JSON.stringify(a.values[i]) === JSON.stringify(b.values[i]));
+  }
+
+  async function waitForMcgrawQuestion(before, timeout) {
+    const runEpoch=state.runEpoch;
+    const started = performance.now();
+    let previous = null, stableSince = started, progressed = false;
+    while (state.running && state.runEpoch===runEpoch && performance.now() - started < timeout) {
+      const current = mcgrawPageSnapshot();
+      if (!sameMcgrawSnapshot(before, current)) progressed = true;
+      if (!previous || !sameMcgrawSnapshot(previous, current)) { previous = current; stableSince = performance.now(); }
+      const questions = current.questions.filter(q => !q.readOnly);
+      if (!sameMcgrawSnapshot(before, current) && (!current.renderer || current.mode === 'testing') && !current.busy && questions.length &&
+          questions.every(q => !q.incomplete) && performance.now() - stableSince >= 350) {
+        // 自适应练习会再次出现同内容题。只在Next后的新轮次和控件确已就绪时解除本题去重。
+        questions.forEach(q => state.done.delete(q.hash));
+        return {ok:true, questions};
+      }
+      await sleep(100);
+    }
+    if (!state.running || state.runEpoch!==runEpoch) return {ok:false, cancelled:true, reason:'已停止等待下一题'};
+    state.stats.timeouts++;
+    return {ok:false, reason:progressed ? '已进入下一题，但题干或输入框尚未就绪，已停止以避免提交空白答案' : '点击Next后未检测到新题，已停止，避免重复提交'};
+  }
+
+  function isConnectQuestionPage() {
+    // Keep assignment submission excluded even for unsupported or loading question types.
+    return !!document.querySelector('.worksheet__main, main.l-main .answers-wrap, main.l-main .question-wrap, #hand-in.modal--submit-activity');
+  }
+
   function connectPageSnapshot() {
     const frames = Array.from(document.querySelectorAll('.worksheet__main iframe.external[title="Assessment Tool iFrame"]')).filter(D.isVisible);
-    const context = frames.map(frame => {
-      const copy=frame.closest('.worksheet__main').cloneNode(true);
+    const context = Array.from(document.querySelectorAll('.worksheet__main, main.l-main .question-wrap')).map(node => {
+      const copy=node.cloneNode(true);
       copy.querySelectorAll('iframe, .gaspar_audio__container, .t-hidden, [aria-hidden="true"], .__mas_select_hint').forEach(el=>el.remove());
       return D.norm(copy.textContent);
     }).join('\n');
-    return {href:location.href,context,frames:frames.map(frame=>{
+    const native=D.collect().filter(q=>q.container.ownerDocument===document).map(q=>({hash:q.hash,container:q.container,ready:!q.readOnly&&!q.incomplete,
+      controls:q.options.map(option=>option.input||option.clickTarget),values:q.options.map(option=>isSelected(option))}));
+    return {href:location.href,context,native,frames:frames.map(frame=>{
       try {
         const doc=frame.contentDocument,cells=Array.from(doc?.querySelectorAll('#jQuerySheet table.jSheet td.responseCell')||[]);
         const loading=doc?.getElementById('loading_image');
@@ -1183,7 +1438,10 @@
   }
 
   function sameConnectSnapshot(a,b) {
-    return a.href===b.href&&a.context===b.context&&a.frames.length===b.frames.length&&a.frames.every((item,index)=>{
+    return a.href===b.href&&a.context===b.context&&a.native.length===b.native.length&&a.native.every((item,index)=>{
+      const other=b.native[index];return item.hash===other.hash&&item.container===other.container&&item.ready===other.ready&&
+        item.controls.length===other.controls.length&&item.controls.every((control,i)=>control===other.controls[i])&&JSON.stringify(item.values)===JSON.stringify(other.values);
+    })&&a.frames.length===b.frames.length&&a.frames.every((item,index)=>{
       const other=b.frames[index];
       return item.frame===other.frame&&item.doc===other.doc&&item.src===other.src&&item.name===other.name&&item.ready===other.ready&&item.structure===other.structure&&
         item.cells.length===other.cells.length&&item.cells.every((cell,i)=>cell===other.cells[i])&&item.values.join('\u0000')===other.values.join('\u0000');
@@ -1191,8 +1449,9 @@
   }
 
   async function waitForConnectQuestion(before,timeout) {
+    const runEpoch=state.runEpoch;
     const started=performance.now();let previous=null,stableSince=started,lastRefresh=0,progressed=false,issues=[];
-    while(state.running&&performance.now()-started<(progressed?Math.max(timeout,15000):timeout)){
+    while(state.running&&state.runEpoch===runEpoch&&performance.now()-started<(progressed?Math.max(timeout,15000):timeout)){
       const current=connectPageSnapshot();
       if(!sameConnectSnapshot(before,current))progressed=true;
       const replaced=current.frames.length!==before.frames.length||current.frames.some((item,index)=>{
@@ -1208,11 +1467,11 @@
           item.cells.length!==old.cells.length||item.cells.some((cell,i)=>cell!==old.cells[i])||
           item.values.every(value=>value==='')&&old.values.some(value=>value!=='');
       });
-      const native=D.collect().filter(q=>q.container.ownerDocument===document&&!q.readOnly&&!state.done.has(q.hash));
+      const nativeReady=current.native.some(item=>item.ready&&!state.done.has(item.hash)) && (current.frames.every(item=>!item.cells.length)||controlsReady);
       if(!previous||!sameConnectSnapshot(previous,current)){previous=current;stableSince=performance.now();}
-      if((controlsReady&&changedContext||native.length)&&performance.now()-stableSince>=350){
+      if((controlsReady&&changedContext||nativeReady)&&performance.now()-stableSince>=350){
         if(performance.now()-lastRefresh>=500){await D.refreshConnectChoices?.();lastRefresh=performance.now();}
-        if(!state.running)break;
+        if(!state.running||state.runEpoch!==runEpoch)break;
         const after=connectPageSnapshot();
         if(!sameConnectSnapshot(current,after)){previous=after;stableSince=performance.now();continue;}
         const questions=D.collect().filter(q=>!q.readOnly);
@@ -1225,24 +1484,38 @@
       }
       await sleep(100);
     }
-    if(!state.running)return {ok:false,cancelled:true,reason:'已停止等待下一题'};
+    if(!state.running||state.runEpoch!==runEpoch)return {ok:false,cancelled:true,reason:'已停止等待下一题'};
     state.stats.timeouts++;
     return {ok:false,reason:progressed
       ? '已进入下一题，但题目控件尚未就绪'+(issues.length?'：'+[...new Set(issues)].join('；'):'，请等待页面加载后重新开始')
       : '点击 Next 后未检测到题目变化，已停止，避免跳过题目'};
   }
 
+  function mcgrawQuestionBar(doc = document) {
+    const bar = doc.querySelector('awd-navigation-bar awd-question-button-bar');
+    return bar && D.isVisible(bar) ? bar : null;
+  }
+
+  function isMcgrawFeedbackPage() {
+    return !!mcgrawQuestionBar() && !!document.querySelector('awd-probe .awd-probe-mode-studentReview');
+  }
+
   function isReadOnlyQuiz() {
     const questions = D.collect(document, { includeReadOnly: true });
-    // McGraw Hill 提交中及反馈页都会禁用文本框；Next 可能稍后才出现。
-    // 文本框禁用不足以判定测验结束，继续由推进流程等待反馈/下一题。
-    return questions.length > 0 && questions.every((q) => q.readOnly && q.type !== 'text');
+    // 实际单题反馈同样使用studentReview；可见的题目按钮栏才是仍处于逐题流程的依据。
+    // 不把禁用控件重新加入作答队列，也不放行Canvas等其它站点的只读测验。
+    return questions.length > 0 && questions.every(q => {
+      if (!q.readOnly) return false;
+      if (q.container.closest('awd-probe')) return !mcgrawQuestionBar(q.container.ownerDocument);
+      return q.type !== 'text';
+    });
   }
 
   /** 轮询等待「页面上出现了没做过的新题」 */
   async function waitForNewQuestion(timeout) {
+    const runEpoch=state.runEpoch;
     const t0 = performance.now();
-    while (state.running && performance.now() - t0 < timeout) {
+    while (state.running && state.runEpoch===runEpoch && performance.now() - t0 < timeout) {
       const qs = pendingQuestions();
       if (qs.length) return qs;
       await sleep(250);
@@ -1261,6 +1534,7 @@
    * 这里只要「DOM 已静默 + 刚点的那颗按钮消失/失效 + 出现了另一颗按钮」就马上推进。
    */
   async function waitForProgress(anchor, clickedBtn, timeout, onStall) {
+    const runEpoch=state.runEpoch;
     const t0 = performance.now();
     const startUrl = location.href;
     let lastMutation = t0;
@@ -1268,10 +1542,16 @@
     const obs = new MutationObserver(() => (lastMutation = performance.now()));
     obs.observe(document.body, { childList: true, subtree: true, characterData: true });
     try {
-      while (state.running && performance.now() - t0 < timeout) {
+      while (state.running && state.runEpoch===runEpoch && performance.now() - t0 < timeout) {
         const qs = pendingQuestions();
         if (qs.length) return { kind: 'question', questions: qs };
         if (isReadOnlyQuiz()) return { kind: 'complete' };
+        // AIR matching feedback can retain/rebuild its tiles and accessibility text.
+        // Its explicit review mode plus question Next is sufficient to continue.
+        if (isMcgrawFeedbackPage()) {
+          const next = findAdvanceButton(anchor, {excludeChrome:true});
+          if (next && next.el !== clickedBtn && isMcgrawNextButton(next.el, next.label)) return {kind:'changed', button:next};
+        }
 
         const elapsed = performance.now() - t0;
         const quiet = performance.now() - lastMutation > 400;
@@ -1304,30 +1584,49 @@
    * 支持 提交 -> 对错反馈 -> 下一题 的多段式流程，一轮内最多连点 4 次。
    */
   async function advance(anchor) {
+    const runEpoch=state.runEpoch,current=()=>state.running&&state.runEpoch===runEpoch;
+    if (isConnectQuestionPage() && !D.collect().length) return {ok:false, reason:'Connect 当前没有可识别的题目，已停止，避免跳过未作答题目'};
     let lastClicked = null;
-    for (let step = 0; step < 4 && state.running; step++) {
+    for (let step = 0; step < 4 && current(); step++) {
       // anchor 一直传下去：反馈页通常还挂在同一个题目容器里，位置权重照样管用。
       // 第 0 步（提交本题）只降权导航件；后续的「继续」步骤直接把它们排除掉。
-      const btn = findAdvanceButton(anchor, { excludeChrome: step > 0 });
+      let btn = findAdvanceButton(anchor, { excludeChrome: step > 0 });
+      if (isMcgrawFeedbackPage()) {
+        const deadline = performance.now() + Math.max(1000, Number(state.settings.pageTimeout) || DEFAULTS.pageTimeout);
+        // studentReview可能先渲染，Next稍后才出现。仅等待真正的题目Next，不点Reading或作业完成按钮。
+        while (current() && (!btn || !isMcgrawNextButton(btn.el, btn.label)) && performance.now() < deadline && isMcgrawFeedbackPage()) {
+          await sleep(100);
+          const questions = pendingQuestions();
+          if (current() && questions.length) return {ok:true, questions};
+          btn = findAdvanceButton(anchor, {excludeChrome:true});
+        }
+        if (!current()) return {ok:false, cancelled:true, reason:'已停止等待下一题'};
+        if (!btn || !isMcgrawNextButton(btn.el, btn.label)) return {ok:false, reason:'McGraw Hill反馈页的下一题入口尚未就绪，请等待后重试'};
+      }
       if (!btn) return { ok: false, reason: step === 0 ? '找不到「提交 / 下一题」按钮' : '没有更多可点的按钮了' };
       if (btn.el === lastClicked) return { ok: false, reason: `点了「${btn.label}」但页面没有反应` };
 
       if (isDisabled(btn.el) && !(await waitEnabled(btn.el))) {
         return { ok: false, reason: `按钮「${btn.label}」一直是禁用状态` };
       }
-      const connectNext=btn.el.matches('button.footer__link--next')&&!!document.querySelector('.worksheet__main iframe.external[title="Assessment Tool iFrame"]');
+      if (!current()) return {ok:false,cancelled:true,reason:'已停止推进旧题'};
+      const connectNext=btn.el.matches('button.footer__link--next')&&isConnectQuestionPage();
       log({ level: 'step', stem: '点击「' + btn.label + '」', pick: '→', why: connectNext?'保存后进入下一题':step === 0 ? '提交本题' : '继续' });
       if (step === 0) {
         // 紧贴导航动作落盘：写早了，提交前的意外刷新可能把未提交题误判为已完成；
         // 写晚了，按钮触发整页导航后当前 JS 上下文已经不存在。
         await saveSessionProgress();
       }
+      if (!current()) return {ok:false,cancelled:true,reason:'已停止推进旧题'};
       const connectBefore=connectNext?connectPageSnapshot():null;
+      const mcgrawBefore=isMcgrawNextButton(btn.el,btn.label)?mcgrawPageSnapshot():null;
       if (clickForNavigation(btn.el)) return { ok: true, navigating: true };
       if(connectBefore)return waitForConnectQuestion(connectBefore,state.settings.pageTimeout);
+      if(mcgrawBefore)return waitForMcgrawQuestion(mcgrawBefore,state.settings.pageTimeout);
       lastClicked = btn.el;
 
       const r = await waitForProgress(anchor, btn.el, state.settings.pageTimeout, () => forceAssessmentNavigation(btn));
+      if (!current()) return {ok:false,cancelled:true,reason:'已停止推进旧题'};
       if (r.kind === 'navigating') return { ok: true, navigating: true };
       if (r.kind === 'question') return { ok: true, questions: r.questions };
       if (r.kind === 'complete') return { ok: false, reason: '测验已提交，当前是只读结果页面' };
@@ -1401,6 +1700,7 @@
     } catch (error) { return { ok: false, error: error.message }; }
     const payload = {
       hash: q.hash, stem: q.stem, type: q.type,
+      ...(q.kind ? { kind: q.kind } : {}),
       ...(q.type === 'text' ? { blankCount: q.answerInputs.length, blanks: q.blanks } : {}),
       ...(images.length ? { images } : {}),
       options: q.options.filter(o => !o.unavailable).map(o => ({letter:o.letter,text:o.text})), url:location.href
@@ -1423,21 +1723,31 @@
 
   /** 问模型 + 高亮 + （按模式）点选 + 校验。返回是否成功选上。 */
   async function handleQuestion(q) {
+    const runEpoch=state.runEpoch;
     state.done.add(q.hash);
     if (q.incomplete) {
       state.stats.failed++;
       log({ level: 'err', stem: q.stem, pick: '!', why: '识别不完整：' + q.issues.join('；') });
       return false;
     }
+    if (!questionControlsCurrent(q)) {
+      stop('页面题目已变化，已停止旧题队列，请在当前题重新开始',false);
+      return false;
+    }
     state.stats.asked++;
 
     const res = await ask(q);
-    if (!state.running) return false;
+    if (!state.running || state.runEpoch!==runEpoch) return false;
+    if (!questionControlsCurrent(q)) {
+      stop('等待答案时页面题目已变化，已丢弃旧题回复，请在当前题重新开始',false);
+      return false;
+    }
 
     const numeric = q.type === 'numeric';
     const text = q.type === 'text';
     const hasAnswer = text ? textValues(q, res.values) !== null : numeric ? numericValue(res.value) !== null : res.letters && res.letters.length &&
-      (!(q.answerSelect || q.answerCell) || res.letters.length === 1 && q.options.some(o => o.letter === res.letters[0]));
+      (!(q.answerSelect || q.answerCell || q.answerDropZone || q.kind === 'connect-boolean') || res.letters.length === 1 && q.options.some(o => o.letter === res.letters[0])) &&
+      (q.kind !== 'connect-cata' || new Set(res.letters).size === res.letters.length && res.letters.every(letter => q.options.some(option => option.letter === letter)));
     if (!res.ok || !hasAnswer) {
       state.stats.failed++;
       log({ level: 'err', stem: q.stem, pick: '×', why: res.error || '模型没有给出可用答案' });
@@ -1465,7 +1775,7 @@
 
     const applied = text ? await applyTextAnswer(q, res.values) : numeric ? await applyNumericAnswer(q, res.value) : await applyAnswer(q, res.letters);
     if (applied === false) {
-      if (text || q.answerCell || q.answerNumberCell) { state.stats.failed++; state.stats.answered--; }
+      if (text || q.answerCell || q.answerNumberCell || q.answerDropZone || q.kind === 'connect-boolean' || q.container.matches('.answers-wrap.check-all-that-apply')) { state.stats.failed++; state.stats.answered--; }
       log({ level: 'err', stem: q.stem, pick: '!', why: text || q.answerNumberCell ? '填空未全部写入或校验失败，已跳过提交，请手动处理' : '点击没有生效，已跳过提交，请手动处理' });
       return false;
     }
@@ -1475,12 +1785,13 @@
 
   /** 一页多题时的批处理（并发问模型） */
   async function handleBatch(qs) {
+    const runEpoch=state.runEpoch;
     let ok = 0;
     const queue = qs.slice();
     // Connect 分题常有前后依赖，且共用编辑器；按页面顺序完成求解和保存再处理下一空。
-    const concurrency=qs.some(q=>q.answerCell||q.answerNumberCell)?1:Math.max(1,state.settings.concurrency);
+    const concurrency=qs.some(q=>q.answerCell||q.answerNumberCell||q.answerTextCell||q.answerDropZone)?1:Math.max(1,state.settings.concurrency);
     const workers = Array.from({ length: concurrency }, async () => {
-      while (state.running && queue.length) {
+      while (state.running && state.runEpoch===runEpoch && queue.length) {
         const q = queue.shift();
         setMeta(`处理中… 已答 ${state.stats.answered} / 失败 ${state.stats.failed} / 第 ${state.stats.rounds} 轮`);
         if (await handleQuestion(q)) ok++;
@@ -1493,12 +1804,14 @@
   // ---------------- 扫描 ----------------
 
   async function scanOnly() {
+    if (state.running && state.settings.mode === 'screenshot') stop('切换到扫描', true);
     await loadSettings();
     await D.refreshConnectChoices?.();
     const qs = D.collect(document, { includeReadOnly: true });
     qs.forEach((q) => {
       if (q.type === 'text') q.answerInputs.forEach(input => input.classList.add('__mcq_scan'));
       else if (q.answerCell) q.answerCell.classList.add('__mcq_scan');
+      else if (q.answerDropZone) q.answerDropZone.classList.add('__mcq_scan');
       else if (q.type === 'numeric') { const control=q.answerNumberCell||q.answerInput;if(control)control.classList.add('__mcq_scan'); }
       else q.options.forEach((o) => o.clickTarget.classList.add('__mcq_scan'));
     });
@@ -1507,12 +1820,13 @@
     const readOnly = qs.length > 0 && qs.every((q) => q.readOnly);
     const btn = readOnly ? null : findAdvanceButton(qs.length === 1 ? qs[0].container : null);
     const matchingOnly = qs.length > 0 && qs.every(q => q.kind === 'matching');
-    setMeta(`扫描到 ${qs.length} ${matchingOnly ? '个配对项' : '道题'}${readOnly ? ' · 已提交/只读页面，仅供查看' : qs.length === 1 ? '（一页一题模式）' : ''} · 提交按钮：${btn ? btn.label : '未找到'}`);
+    const orderingOnly = qs.length > 0 && qs.every(q => q.kind === 'ordering');
+    setMeta(`扫描到 ${qs.length} ${orderingOnly ? '个排序位置' : matchingOnly ? '个配对项' : '道题'}${readOnly ? ' · 已提交/只读页面，仅供查看' : qs.length === 1 ? '（一页一题模式）' : ''} · 提交按钮：${btn ? btn.label : '未找到'}`);
     qs.forEach((q) =>
       log({
         level: q.incomplete ? 'warn' : undefined,
         stem: q.stem || '(无题干)',
-        pick: q.incomplete ? '缺失' : q.type === 'text' ? '填空' : q.kind === 'matching' ? '配对' : q.type === 'numeric' ? '数字' : q.type === 'multi' ? '多选' : String(q.options.filter((o) => !o.unavailable).length),
+        pick: q.incomplete ? '缺失' : q.type === 'text' ? '填空' : q.kind === 'ordering' ? '排序' : q.kind === 'matching' ? '配对' : q.type === 'numeric' ? '数字' : q.type === 'multi' ? '多选' : String(q.options.filter((o) => !o.unavailable).length),
         why: (q.incomplete ? '识别不完整：' + q.issues.join('；') + '\n' : '') + (q.type === 'text' ? '文本填空 · ' + q.answerInputs.length + ' 个空' + (q.readOnly ? '（已提交/只读）' : '') : q.type === 'numeric'
           ? (q.questionNumber ? 'Canvas 第 ' + q.questionNumber + ' 题 · ' : '') + '数字填空' + (q.readOnly ? '（已提交/只读）' : '')
           : q.options.map((o) => o.letter + '. ' + (o.unavailable ? '[空选项：网页未提供文字]' : o.text)).join('\n'))
@@ -1523,20 +1837,141 @@
 
   // ---------------- 主循环 ----------------
 
+  function startScreenshotMode() {
+    if (!IS_TOP) return;
+    const epoch = ++screenshotEpoch;
+    let lastDigest = null;
+    let displayedQuestions = null;
+    const interval = Math.min(60000, Math.max(2000, Number(state.settings.screenshotInterval) || 5000));
+    const current = () => state.running && epoch === screenshotEpoch;
+    state.running = true;
+    state.stats = {asked:0, answered:0, failed:0, rounds:0, timeouts:0};
+    buildPanel();
+    setBusy(true);
+    function clearOutput(message) {
+      const box = buildPanel().$('log');
+      box.replaceChildren();
+      if (message) {
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.textContent = message;
+        box.appendChild(empty);
+      }
+    }
+    clearOutput('正在识别当前题目…');
+    setMeta('自动截屏已启动 · 请显示完整题目并将面板移到题目以外 · Esc 停止');
+    async function readScreenshot() {
+      if (!current() || document.hidden) return null;
+      // 面板保持显示；后台在图像中遮掉面板，避免每次截屏都闪烁。
+      return runtimeRequest({type:'MAS_CAPTURE_VIEWPORT'});
+    }
+    async function tick() {
+      if (!current()) return;
+      try {
+        if (document.hidden) return;
+        state.stats.rounds++;
+        const view = screenshotView();
+        const capture = await readScreenshot();
+        const capturedAt = new Date().toLocaleTimeString('zh-CN', {hour12:false});
+        if (!current() || document.hidden) return;
+        if (!capture?.ok) throw new Error(capture?.error || '截屏失败，请重新加载扩展与页面');
+        if (view !== screenshotView()) { lastDigest = null; return; }
+        // 切换步骤选项时，即使画面和题干不变也要更新答案。
+        const screenshotSteps = state.settings.screenshotSteps;
+        const digest = `${screenshotSteps}:${capture.digest}`;
+        if (digest === lastDigest) return;
+        state.stats.asked++;
+        if (!displayedQuestions) setMeta('正在识别当前题目并生成答案…');
+        const res = await runtimeRequest({type:'MAS_SOLVE_SCREENSHOT', payload:{dataUrl:capture.dataUrl, screenshotSteps}});
+        if (!current() || screenshotSteps !== state.settings.screenshotSteps) return;
+        if (document.hidden || view !== screenshotView()) {
+          lastDigest = null;
+          return;
+        }
+        if (!res?.ok) throw new Error(res?.error || '截屏答题请求失败');
+        // ScreenTask等实时画面持续更新DOM/像素；答案属于已捕获的快照，不能等画面静止才输出。
+        lastDigest = digest;
+        // 加载过渡、时钟/光标变化及同题回复不动当前答案、时间、说明或滚动位置。
+        if (!res.questions.length && displayedQuestions) return;
+        const questionKey = JSON.stringify([screenshotSteps, ...res.questions.map(q => q.question.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim())]);
+        if (questionKey === displayedQuestions) return;
+        if (res.questions.length) displayedQuestions = questionKey;
+        clearOutput();
+        for (const q of res.questions) {
+          log({stem:`[${capturedAt} 截屏] ${q.question}`, pick:q.answer, why:q.reason, steps:q.steps, screenshot:true});
+          state.stats.answered++;
+        }
+        if (res.reason) log({level:'warn', stem:'截屏识别提示', pick:'提示', why:res.reason});
+        if (screenshotSteps) panel.$('log').scrollTop = 0;
+        setMeta(`${capturedAt} 截屏 · 输出 ${res.questions.length} 道题${res.cached ? '（缓存）' : ''} · 答案对应截屏时的题目 · Esc 停止`);
+      } catch (error) {
+        if (!current()) return;
+        state.stats.failed++;
+        clearOutput();
+        log({level:'err', stem:'自动截屏已停止', pick:'×', why:error.message});
+        stop(error.message, true);
+      } finally {
+        if (current()) screenshotTimer = setTimeout(tick, interval);
+      }
+    }
+    tick();
+  }
+
   async function loadSettings() {
     const { mcqSettings } = await chrome.storage.local.get('mcqSettings');
     state.settings = { ...DEFAULTS, ...(mcqSettings || {}) };
     return state.settings;
   }
 
-  async function start(options) {
+  let startupAttempt = null;
+
+  function start(options) {
+    // 读取设置和保存会话都要异步等待；在首个await之前锁定启动，避免连点创建多个流程。
+    if (state.running || startupAttempt || panelHidden) return;
+    const attempt = {cancelled:false};
+    startupAttempt = attempt;
+    return startRun(options, attempt).finally(() => {
+      if (startupAttempt === attempt) startupAttempt = null;
+    });
+  }
+
+  async function startRun(options, attempt) {
     if (D.isDelegatedConnectFrame?.()) return;
+    // McGraw 同时加载教材阅读器（附件中为跨域 /epub/ iframe）。
+    // 空阅读器也会收到标签页广播的开始消息，不能把它当成待推进的题目页。
+    const readerFrame = !IS_TOP && (
+      /(?:^|\.)reader-ui\./i.test(location.hostname) && /\.mheducation\.com$/i.test(location.hostname) && /^\/epub\//.test(location.pathname) ||
+      window.frameElement?.matches('iframe[data-automation-id="reader-iframe"], iframe#launch-player-iframe[title="MHE Reader"]')
+    );
+    if (readerFrame && !D.collect(document, {includeReadOnly:true}).length) return;
     if (state.running || panelHidden) return;
     const startEpoch = highlightEpoch;
+    const startScreenshotEpoch = screenshotEpoch;
+    const current = () => startupAttempt === attempt && !attempt.cancelled && !panelHidden &&
+      startEpoch === highlightEpoch && startScreenshotEpoch === screenshotEpoch;
     const resumeSession = options && options.resumeSession;
     await loadSettings();
+    if (!current()) return;
+    if (state.settings.mode === 'screenshot') {
+      if (!IS_TOP || state.running || panelHidden || startEpoch !== highlightEpoch || startScreenshotEpoch !== screenshotEpoch) return;
+      if (resumeSession) { endSession(true); setMeta('截屏模式请点击开始；刷新后不会自动截屏'); return; }
+      if (!state.settings.apiKey) { setMeta('缺少 API Key —— 请先在插件弹窗里填写'); return; }
+      // 截屏由本次用户启动，不继承会自动点击的跨页会话。
+      await runtimeRequest({type:'MCQ_SESSION_END', payload:{manual:true}});
+      if (!state.running && current()) startScreenshotMode();
+      return;
+    }
     await D.refreshConnectChoices?.();
-    if (state.running || panelHidden || startEpoch !== highlightEpoch) return;
+    if (state.running || !current()) return;
+    // 标签页广播还会到达阅读器、统计等辅助iframe。先等题目/真实入口出现，
+    // 只有实际参与答题的frame才设置运行状态、转发日志和管理续跑会话。
+    if (!IS_TOP && !resumeSession) { // 已参与的续跑frame仍需在最终空白/结束页正常清理会话。
+      const hasWork = () => D.collect(document, {includeReadOnly:true}).length ||
+        findAdvanceButton(null, {excludeChrome:true}) || isMcgrawFeedbackPage();
+      const deadline = performance.now() + 3000;
+      while (current() && !hasWork() && performance.now() < deadline) await sleep(100);
+      if (!current() || !hasWork()) return;
+    }
     if (isReadOnlyQuiz()) {
       setMeta('已提交/只读测验页面，请打开可作答的测验页面');
       endSession(false);
@@ -1556,12 +1991,14 @@
       if (IS_TOP) await beginSession();
     }
 
-    if (panelHidden) {
-      endSession(true);
+    if (!current()) {
+      endSession(false);
       return;
     }
 
     state.running = true;
+    startupAttempt = null;
+    const runEpoch=++state.runEpoch;
     state.stats = { asked: 0, answered: 0, failed: 0, rounds: 0, timeouts: 0 };
     buildPanel();
     setBusy(true);
@@ -1572,11 +2009,11 @@
     let qs = pendingQuestions();
     let reason = null;
 
-    while (state.running && state.stats.rounds < maxRounds) {
+    while (state.running && state.runEpoch===runEpoch && state.stats.rounds < maxRounds) {
       state.stats.rounds++;
       if (document.querySelector('.worksheet__main iframe.external[title="Assessment Tool iFrame"]')) {
         await D.refreshConnectChoices?.();
-        if (!state.running) break;
+        if (!state.running || state.runEpoch!==runEpoch) break;
         qs = pendingQuestions();
       }
 
@@ -1590,9 +2027,14 @@
         const visible = D.collect();
         const answeredFeedback = visible.length > 0 && visible.every((q) => state.done.has(q.hash));
         const entry = findAdvanceButton(null, { excludeChrome: true, onlyStart: true });
-        if (!answeredFeedback && !entry) qs = await waitForNewQuestion(3000);
+        if (!answeredFeedback && !entry && !isMcgrawFeedbackPage()) qs = await waitForNewQuestion(3000);
       }
+      if (!state.running || state.runEpoch!==runEpoch) break;
       if (!qs.length) {
+        if (isConnectQuestionPage()) {
+          reason = 'Connect 当前没有识别到新题目，已停止，请等待加载完成或扫描检查题型';
+          break;
+        }
         if (mode !== 'submit' && !findAdvanceButton(null, { excludeChrome: true, onlyStart: true })) {
           reason = '本页没有发现新题目';
           break;
@@ -1610,7 +2052,7 @@
 
       const singleQuestion = qs.length === 1;
       setMeta(
-        `第 ${state.stats.rounds} 轮 · ${singleQuestion ? '一页一题' : qs.length + (qs.every(q => q.kind === 'matching') ? ' 个配对项' : ' 道题')} · 已答 ${state.stats.answered} / 失败 ${state.stats.failed}`
+        `第 ${state.stats.rounds} 轮 · ${singleQuestion ? '一页一题' : qs.length + (qs.every(q => q.kind === 'ordering') ? ' 个排序位置' : qs.every(q => q.kind === 'matching') ? ' 个配对项' : ' 道题')} · 已答 ${state.stats.answered} / 失败 ${state.stats.failed}`
       );
 
       let anchor = null;
@@ -1622,7 +2064,7 @@
         // 页面中存在未正常作答的题目时不能把其它题目的成功当成整页可提交。
         ok = (await handleBatch(qs)) === qs.length;
       }
-      if (!state.running) break;
+      if (!state.running || state.runEpoch!==runEpoch) break;
 
       if (mode !== 'submit') {
         qs = pendingQuestions();
@@ -1639,7 +2081,26 @@
       }
 
       await sleep(submitDelay);
-      if (!state.running) break;
+      if (!state.running || state.runEpoch!==runEpoch) break;
+      if (qs.some(q => q.answerDropZone && !matchingAnswerMatches(q, highlightAnswers.get(q.hash)?.letters))) {
+        reason = '提交前配对未全部成功或题目已变化，已停止提交';
+        break;
+      }
+      if (qs.some(q => q.answerSelect && (!questionControlsCurrent(q) || isDisabled(q.answerSelect) ||
+        !verifySelection(q, highlightAnswers.get(q.hash)?.letters || [])))) {
+        reason = '提交前下拉选择或题目发生变化，已停止提交';
+        break;
+      }
+      const orderingGroups = new Set(qs.filter(q => q.kind === 'ordering').map(q => q.groupContainer));
+      if ([...orderingGroups].some(group => {
+        const rows = collectEfficiently({includeReadOnly:true}).filter(q => q.kind === 'ordering' && q.groupContainer === group);
+        const chosen = rows.map(q => q.options.find(option => option.value === q.answerSelect.value)?.text);
+        return !rows.length || rows.length !== rows[0].orderingTotal || rows.some(q => q.incomplete || q.readOnly) ||
+          chosen.some(value => !value) || new Set(chosen).size !== rows.length;
+      })) {
+        reason = '排序答案重复或未完整填写，已停止提交';
+        break;
+      }
       if (qs.some(q => q.type === 'text' && !textAnswerMatches(q, highlightAnswers.get(q.hash)?.values))) {
         reason = '提交前填空内容或控件发生变化，已停止提交';
         break;
@@ -1651,6 +2112,14 @@
       if(qs.some(q=>q.answerNumberCell&&(!liveQuestion(q)||connectNumericValue(q.answerNumberCell)!==numericValue(highlightAnswers.get(q.hash)?.value)))){
         reason='翻页前表格数字内容发生变化，已停止翻页';break;
       }
+      if (qs.some(q=>q.type==='multi' && q.container.matches('.answers-wrap.check-all-that-apply') &&
+        (!questionControlsCurrent(q) || !verifySelection(q,highlightAnswers.get(q.hash)?.letters || [])))) {
+        reason='翻页前多选勾选状态或题目发生变化，已停止翻页';break;
+      }
+      if (qs.some(q => q.kind === 'connect-boolean' && (!questionControlsCurrent(q) ||
+        q.options.some(option => isDisabled(option.clickTarget)) || !verifySelection(q, highlightAnswers.get(q.hash)?.letters || [])))) {
+        reason = '翻页前判断题选中状态或题目发生变化，已停止翻页';break;
+      }
 
       const r = await advance(anchor);
       if (r.navigating) return;
@@ -1661,12 +2130,17 @@
       qs = r.questions;
     }
 
+    if (state.runEpoch!==runEpoch) return;
     if (state.running && state.stats.rounds >= state.settings.maxRounds) reason = '达到最大轮数上限';
     if (reason) log({ level: 'warn', stem: reason, pick: '■', why: '已停止' });
     stop(reason || null, false);
   }
 
   function stop(reason, manual) {
+    state.runEpoch++;
+    if (startupAttempt) startupAttempt.cancelled = true;
+    screenshotEpoch++;
+    clearTimeout(screenshotTimer);
     const was = state.running;
     state.running = false;
     setBusy(false);
@@ -1705,6 +2179,9 @@
         cancelOnePick();
         stop('用户手动停止', true);
         sendResponse({ ok: true });
+        break;
+      case 'MCQ_SCREENSHOT_STOP':
+        if (IS_TOP && state.running && state.settings.mode === 'screenshot') stop('Esc 中断', true);
         break;
       case 'MCQ_RESET':
         cancelOnePick();
@@ -1766,6 +2243,7 @@
     'keydown',
     (e) => {
       if (e.key === 'Escape') {
+        if (!IS_TOP) runtimeRequest({type:'MAS_SCREENSHOT_STOP'});
         if (D.isDelegatedConnectFrame?.()) {
           // 焦点在工具 iframe 时，Esc 也必须中断实际拥有作答队列的外层。
           window.parent.document.dispatchEvent(new window.parent.KeyboardEvent('keydown', {key:'Escape',code:'Escape',bubbles:true}));

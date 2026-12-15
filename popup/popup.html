@@ -52,9 +52,21 @@
           <option value="highlight">仅高亮建议（不点击）</option>
           <option value="select">自动选中 / 填写，不提交</option>
           <option value="submit">自动选中 / 填写并提交 / 翻页</option>
+          <option value="screenshot">自动截屏并输出答案</option>
         </select>
         <small>按住 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>P</kbd> 查看高亮，松开隐藏。每按一次 <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>W</kbd>，按顺序选择一个正确MCQ选项；全部选完后再按一次，按已有模型答案核对整页并一次修正错选、漏选和多勾，不提交。快捷键均隐藏悬浮窗口，<kbd>Esc</kbd> 可中断。首次使用先填写 API Key。</small>
       </label>
+      <div id="screenshotSettings" hidden>
+        <label class="check">
+          <input id="screenshotSteps" type="checkbox" />
+          <span>展示所有解题步骤<small>切换后下次截屏生效，生成步骤可能耗时更长。</small></span>
+        </label>
+        <label>
+          截屏检查间隔 (ms)
+          <input id="screenshotInterval" type="number" min="2000" max="60000" step="1000" />
+          <small>截屏模式仅发送当前可见网页，可能包含个人信息；画面不变不重复求解，同题保持答案不刷新。请将面板移到题目以外。答案显示在右下角，不填写或提交。需支持图片的模型。</small>
+        </label>
+      </div>
       <div class="grid">
         <label>
           每题间隔 (ms)

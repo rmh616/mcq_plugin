@@ -1,0 +1,48 @@
+'use strict';
+const assert=require('node:assert/strict');
+const settings={apiKey:'fake',model:'test',baseUrl:'https://example.invalid',useCache:true};
+const values={};let listener,calls=0,content,lastRequest;
+const storage={async get(key){return key==='mcqSettings'?{mcqSettings:settings}:{[key]:values[key]};},async set(data){Object.assign(values,data);},async remove(key){delete values[key];}};
+global.chrome={storage:{local:storage,session:storage},runtime:{onMessage:{addListener(fn){listener=fn;}},onInstalled:{addListener(){}}},tabs:{onRemoved:{addListener(){}}}};
+global.fetch=async(_url,options)=>{calls++;lastRequest=JSON.parse(options.body);return {ok:true,json:async()=>({choices:[{message:{content},finish_reason:'stop'}]})};};
+require('../background.js');
+const q={hash:'routes',type:'numeric',stem:'An overnight express company must include five cities on its route. How many different routes are possible, assuming that it does not matter in which order the cities are included in the routing?\nMatch ONLY this row: Number of different routes',options:[]};
+const send=payload=>new Promise(resolve=>listener({type:'MCQ_SOLVE',payload},{},resolve));
+let passed=0;const check=(name,ok)=>{assert(ok,name);passed++;console.log('PASS — '+name);};
+(async()=>{
+ const reason='The total number of available cities to choose from is not provided.';
+ values['mcq:test:routes']={value:'120',reason:'Old cache namespace'};
+ content=JSON.stringify({value:null,confidence:0.99,reason});
+ const result=await send(q);
+ check('Explicit numeric null is a deliberate abstention',!result.ok&&result.code==='MODEL_ABSTAINED'&&!result.error.includes('解析'));
+ check('Screenshot reason is shown cleanly in full',result.reason===reason&&result.error==='模型暂不作答：'+reason&&!result.error.includes('{'));
+ check('High confidence never turns null into an answer',result.confidence===0.99&&!('value' in result));
+ check('Old numeric cache cannot bypass updated prompt',calls===1&&!result.cached&&values['mcq:test:routes'].value==='120');
+ check('Abstention is neither cached nor automatically retried',Object.keys(values).length===1&&calls===1);
+ await send(q);check('Manual retry sends a fresh request',calls===2);
+ const prompt=lastRequest.messages[0].content;
+ check('Prompt distinguishes specified sets from a larger population',prompt.includes('arranging a specified set')&&prompt.includes('Do not assume an unstated larger population'));
+ check('Prompt follows explicit ordering constraints and allows calculated zero/one',prompt.includes('whether order matters')&&prompt.includes('Zero and one can be valid calculated counts'));
+ check('Genuine missing information still requires abstention',prompt.includes('essential information is genuinely missing')&&prompt.includes('Do not guess'));
+ check('Prompt preserves problem-data boundary and full row context',prompt.includes('problem data')&&lastRequest.messages[1].content.includes(q.stem)&&!lastRequest.messages[1].content.includes('Options:'));
+ content='```json\n{"value":null,"reason":"Insufficient conditions."}\n```';
+ check('Fenced null is an abstention',(await send({...q,hash:'fenced-null'})).code==='MODEL_ABSTAINED');
+ content='{"value":null,"answer":120,"reason":"Conflicting alternate field."}';
+ check('Explicit null is authoritative over an alternate numeric answer',(await send({...q,hash:'null-with-answer'})).code==='MODEL_ABSTAINED');
+ content='{"answer":null,"reason":"Legacy numeric abstention."}';
+ check('Legacy numeric answer:null also abstains',(await send({...q,hash:'legacy-null'})).code==='MODEL_ABSTAINED');
+ content='{"value":null}';
+ const noReason=await send({...q,hash:'no-reason'});
+ check('Missing abstention reason has a numeric manual-review message',noReason.error.includes('可用数字')&&noReason.error.includes('手动处理')&&!noReason.error.includes('选项'));
+ for(const bad of ['{}','null','{"value":"null"}','{"value":""}','{"value":"4 hours"}','{"value":true}','{"value":[4,5]}','{"value":"1e999"}']){
+  content=bad;const invalid=await send({...q,hash:'bad-'+calls});
+  check('Malformed numeric response remains a parse error: '+bad,!invalid.ok&&invalid.code!=='MODEL_ABSTAINED'&&invalid.error.includes('解析'));
+ }
+ content='{"value":"0","confidence":1,"reason":"Empty count."}';
+ check('Zero remains a valid numeric answer',(await send({...q,hash:'zero'})).value==='0');
+ content='{"value":"1","confidence":0.9,"reason":"One fixed unordered set."}';
+ const valid=await send(q),before=calls,cached=await send(q);
+ check('A later explicit answer is accepted without hardcoded arithmetic',valid.ok&&valid.value==='1'&&!('abstained' in valid));
+ check('Valid numeric answers use only the new cache namespace',!!values['mcq:test:routes:numeric-v2']&&cached.cached&&calls===before&&cached.value==='1');
+ console.log(`background-numeric-abstention-test: ${passed} PASS`);
+})().catch(error=>{console.error(error);process.exitCode=1;});

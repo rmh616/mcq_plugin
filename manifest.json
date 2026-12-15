@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "mas",
-  "version": "1.14.6",
-  "description": "识别网页选择题、图表图片题、McGraw Hill 填空、Connect 表格下拉和数字题、Canvas / Sage 匹配，可高亮 / 选中 / 填写 / 提交。",
+  "version": "1.15.26",
+  "description": "支持自动截屏输出答案，识别选择题、图表题、McGraw Hill 填空与拖拽配对、Connect 表格下拉和数字题、Canvas / Sage 匹配及 Sage 排序，可高亮 / 填写 / 提交。",
   "permissions": ["storage", "activeTab", "scripting"],
   "host_permissions": ["<all_urls>"],
   "background": {

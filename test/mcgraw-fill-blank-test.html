@@ -94,7 +94,7 @@ async function run(){await send('MCQ_START');await sleep(30);for(let i=0;i<120&&
   render();onSolve=(result,cb)=>{setTimeout(()=>{
     page.querySelector('.prompt').firstElementChild.firstChild.textContent='A different question ';
     cb(result);
-  },50);};await run();check('模型等待期间换题不会写入旧答案',input().value===''&&submits===0&&debug.state.stats.failed===1);
+  },50);};await run();check('模型等待期间换题不会写入旧答案',input().value===''&&submits===0&&debug.state.stats.answered===0&&!debug.state.running);
   render();const oldInput=input();onSolve=(result,cb)=>{setTimeout(()=>{oldInput.replaceWith(oldInput.cloneNode());cb(result);},50);};await run();
   check('同题替换控件时不写入已脱离的旧框',input().value===''&&oldInput.value===''&&submits===0);
   render();onSolve=(result,cb)=>{setTimeout(()=>{document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true}));cb(result);},50);};await run();

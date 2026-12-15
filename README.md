@@ -15,6 +15,26 @@
 
 ## 用法
 
+v1.15.25 改进文字单选题的作答提示。多个选项都涉及相关条件时，按常规教材语境选择最贴合题干的一项，并说明影响选择的假设。模型首次明确返回 `answers: []` 时，带原题和全部选项复核一次。复核给出一个有效选项及理由后，按当前模式高亮、选择或提交。复核仍无法确定时，面板显示原始原因并暂停。用保存的 McGraw Hill 方差题及箱线图题回归验证两种路径，模型和提交事件均为本地模拟。
+
+v1.15.24 修复 Connect 表格下拉框打开后未选中、提示“点击没有生效”的问题：站点在下拉框聚焦时设置 `aria-readonly="true"`，表示只能选择候选、不能直接输入；现在对该站点已支持的 `dropDown` combobox 保留这一属性并继续通过菜单选择，扫描与保存校验使用相同判断。真正的 `td-readOnly`、`aria-disabled` 及数字格的只读限制仍生效。选择后等待站点更新单元格，聚焦时按 Esc、运行切换或换题会中止后续动作。新增第22题附件的五个可见表格与菜单回归，覆盖上下标选项、延迟保存、已有答案、重复运行、禁用、拒绝保存和全部完成后的 Next；模型和保存接口为本地模拟。
+
+v1.15.23 支持 Connect 普通表格填空格：第4题最后一格为 `.response.responseCell.col-row-element`，没有前面数字格的 `isN`，原先因此报“不支持该类型”。现将无下拉属性、无嵌套控件的普通编辑格识别为独立单空文本题，使用专用文本协议及缓存标识；不从已有内容或“Probability”标签硬猜数值。沿用站点 jSheet 编辑器，通过 Enter 保存并复核文字；字符串 `0` 是有效答案，已有正确填写不重写，短语同样支持。文本、数字和下拉作答共用顺序队列，全部通过后才允许 Next，文本状态在翻页前再次核对。高亮提示留在单元格内，不污染字段值或hash；保留小问关联、缺失标签、未知控件、保存失败、换题及 Esc 的停止检查。新增附件七表八项回归覆盖只补最后一空、保留前七项、从上一题进入此页，以及保存失败/旧回复等场景；模型和站点保存事件为本地模拟，未操作真实课程。
+
+v1.15.22 修复 Connect 原生多选题日志显示已答、返回页面却未勾选的问题：附件的 Ember `check-all-that-apply-option` 在 `li.answer-wrap--cata` 上处理点击并保存，点击 label 会隐式激活 input，造成两次冒泡 action 和反向切换。现在直接点击对应选项行，每项仅触发一次站点动作，等待 checkbox 与 `.answer__span--cata` 的 `is-checked` / `not-selected` 渲染状态一致；删除强写 checkbox 的兜底。自动作答、逐项快捷键与末尾核对共用站点保存流程，保留已有正确选项并修正多勾。全部状态通过、翻页前复核后才 Next；控件缺失/隐藏/禁用、状态不一致、保存失败、换题或 Esc 会停止。新增第2题附件 DOM 和原生行事件回归，验证 label 双触发、正确保存、模拟返回后仍保留答案；已有箱线图多选回归同步使用站点行事件。模型和站点保存接口为本地模拟，未操作真实课程提交。
+
+v1.15.21 修复 Connect 判断题未作答就点击整份作业 Submit：支持附件里的 `.answers-wrap.boolean` / `button.answer--boolean`，读取相邻完整题干，选项排除辅助朗读中的 selected/unselected 文字；通过站点按钮保存并等待 `is-selected`，仅唯一正确目标选中后才允许 Next，翻页前再次核对。缺少题干或按钮、隐藏/只读控件、模型无效答案、保存失败、换题或 Esc 均停止。Connect 的整份 Submit（包括未完成题目弹窗）与 Check my work 始终排除；未识别到题目时停止，不跳过未支持题型。新增附件 DOM 回归覆盖高亮、自动选择、连续翻页及零题目保护；模型与站点保存事件为本地模拟，未在真实课程交卷。
+
+v1.15.20 强化 Connect 小问事件的优先级：明确标出的目标小问决定所求事件或运算，表格行标题只用于在该小问内定位字段，不能因泛化或不准确的标题换成另一小问。数字题提示明确区分交集（both/and）和并集（either/or），并保留对应舍入要求。本次水族箱题的c是“male green”，d是“male or green”，即使d的表格写着Joint probability，也以d的明确问题为准；新增目标说明同时改变该类请求的hash，避免旧缓存复用。已有内容仍须与模型对该目标的答案一致才保留，错误的已填数值通过站点编辑器修正。
+
+v1.15.19 修复 Connect 同页多个相同答案行标签无法区分的问题。对于明确包围单个作答iframe的列表小问，每个请求保留共同情境和全页要求，并额外标出该iframe所属的完整小问题干及舍入说明；例如本次a-2的“both people”和a-3的“one of the two”不再都仅以“Probability”作为目标。小问题干参与hash，避免不同概率空位复用答案。小问题干缺失/隐藏或多个目标仍然相同时，标记识别不完整并阻止提交；不根据iframe顺序猜目标。保留已有正确填写，仍通过站点编辑器保存，逐格复核后才Next。
+
+v1.15.18 修复数字题的模型拒答提示：明确的 `value:null`（兼容 `answer:null`）现在显示「模型暂不作答」与完整解释，不再当成数字解析失败；空字符串、缺字段、单位字符串等仍按格式错误处理。高置信度拒答也不会填写、缓存、自动重试或翻页，手动重新开始可再次请求。数字题提示词区分固定对象的排列与从已给定总体选取，遵守题目对顺序的明确限制，不假定更大的候选总体；条件确实不足时仍拒答，不硬编码本题答案。数字答案使用新的缓存命名空间，避免旧数字请求的缓存绕过新提示。
+
+v1.15.17 修复数学选项被展平成普通文字的问题：本次附件的 MathJax `mⁿ` 现在向模型发送 `m^(n)`，与 `m × n` 保持区别。题干/选项的文字读取保留 HTML、MathJax CHTML 和 MathML 的上下标、分式及根式结构，排除重复辅助数学树和语音节点，不改动原网页。公式变化会改变题目hash，避免旧答案缓存被复用；模型真正拒答时仍停止选择和提交。
+
+v1.15.16 新增 McGraw Hill **Matching Question** 的 AIR 原生拖拽配对支持。按左侧每行提取完整题干、行标签与全部候选，用候选的 `data-item-key` 保持移动或重建后的答案映射；扫描显示配对项数。仅高亮和 `Ctrl + Alt + P` 在各行显示文字建议，不移动选项。自动填写通过原生 `dragstart/dragenter/dragover/drop/dragend` 交给站点处理，逐行执行；全部目标中的实际候选验证通过后才点 Medium，并继续反馈页的 Next Question。失败拖放、重复分配、缺失/隐藏标签或目标、候选歧义、旧题回复、换题及 Esc 会阻止提交。`Alt + Shift + W` 跳过拖拽配对。当前仅适配附件的单目标匹配结构，不涵盖多目标分组或排序拖拽；本地使用真实附件DOM与模拟模型/站点事件验证，尚未连接真实课程验证拖拽处理器。
+
 点工具栏图标打开设置面板：
 
 | 按钮 | 作用 |
@@ -24,11 +44,17 @@
 | **停止** | 中断。页面里按 `Esc` 等效。 |
 | **重置本页去重** | 清掉「这题做过了」的记录，让同一页可以重跑。 |
 
-三种模式：
+四种模式：
 
 - **仅高亮建议** —— 不点击选项，按住 `Ctrl + Alt + P` 查看推荐答案。
 - **自动选中 / 填写，不提交** —— 替你勾选或填写，提交交给你。
 - **自动选中 / 填写并提交 / 翻页** —— 全自动，一路做到底。
+
+在插件中选择 **自动截屏并输出答案**，点击「开始」后，自动截取当前标签页的可见网页，根据截图识别完整题目，默认在右下角面板显示题目、答案和简短说明。面板只显示当前题目，不累积历史答案；在同一显示设置下，只有识别到完整新题时才替换内容。同题重复识别、时钟/光标变化或加载过渡画面均保持原答案、时间、说明与滚动位置；首次尚无答案时显示识别提示，请求失败时显示错误并停止。支持单空、多空填空题的单词、短语及按空位顺序排列的答案。默认每5秒检查一次，可设置为2–60秒；一次求解完成后才安排下次检查，画面相同不重复请求。新题判断依据识别出的题号、题干及区分题目的数值；模型需正确识别这些内容。请将题干、选项和必要图表完整显示。无需页面具有可识别的题目DOM，支持截图中可见的iframe内容；每次最多显示12题。
+
+勾选 **展示所有解题步骤**（默认关闭）后，插件会请模型给出每道题的完整解法，包括适用的公式、代入和中间计算。步骤按序显示在对应答案下方，点击「解题步骤」可以折叠或展开。运行中切换开关，下次截屏时即使画面没变也会按新设置处理。生成步骤可能需要更多时间和模型用量。
+
+截屏模式只输出答案，不选择、填写、提交或翻页。点击「停止」、关闭面板或按Esc中断；已发出的模型请求可能仍会完成，但停止后不再显示结果。刷新后需手动重新开始，后台标签页暂停截屏。截图时面板保持可见，在发送的图像中遮去面板及阴影区域，避免闪烁和旧答案进入模型；请把面板拖到题目以外，面板遮住的题目区域不会发送。等待模型期间页面跳转或视口移动会丢弃结果。支持ScreenTask等实时画面的持续DOM刷新和Canvas重绘，不因像素持续变化而丢弃答案；每条答案标注对应的截屏时间。相同截图的答案缓存同时区分接口、模型、附加提示词和步骤开关；缓存用于复用请求，不在面板展示历史；不持久保存截图。可见网页内的个人信息也可能随截图发送到设置的模型接口，请先移开无关内容。需配置支持图片输入的模型及接口；截图权限失效时点击插件图标并重新开始。
 
 首次在设置中填写 API Key 后，题目加载完成即可直接按住 `Ctrl + Alt + P`，无需打开插件或点击「开始」。快捷键启动仅高亮作答，并隐藏页面悬浮窗口；若原有自动作答正在运行，会先停止该流程。首次求解需要等待模型回复，松开后仍会完成求解，但答案保持隐藏。再次按住时直接显示已生成答案，同页新题会重新扫描。快捷键不会选中、填写答案或提交，也不会改动已保存的模式设置。需要查看日志或手动启动原有模式时，从插件点击「扫描本页」或「开始」可恢复悬浮窗口。
 
@@ -45,6 +71,8 @@ Sage 的 `Get Started` 入口也会自动点击。手动「开始」或按一次
 Canvas 已提交的选择题回顾页也支持此快捷键：直接高亮页面 `correct_answer` 标出的已公开答案，无需 API Key 或模型请求。原始选中和禁用状态保持不变；未公开正确答案的只读题不高亮。
 
 Sage 的下拉配对题（`matchingType`）按行识别：每条描述和该行的候选类别作为一个子题求解，忽略 `Select option` 占位项。仅高亮或快捷键模式会在下拉框旁显示「建议：类别」，按住快捷键可见、松开隐藏，不改变选择值。自动选中模式通过每行实际选项值填写并触发 `input/change`；自动提交模式等待全部配对项成功后才提交。各行选项值可以不同，不假设同名类别共用同一个值；描述缺失、值重复或填写校验失败会阻止提交。当前支持此 Sage 原生单选下拉结构，不包含拖拽配对或自定义多选下拉组件。
+
+v1.15.15 支持 Sage 的原生下拉排序题（`orderingType`）。保留完整排序方向，每个位置独立求解，并明确告知模型总位置数与每个候选仅使用一次。扫描显示「排序位置」，仅高亮及快捷键显示各位置的文字建议，自动填写触发原生 `input/change`。提交前重新核对所有位置的实际选择；候选重复、位置缺失或隐藏、选项不完整、站点回退选择会停止提交。排序规则来自题干，不固定为升序或降序。`Alt + Shift + W` 仍跳过 Sage 下拉题。
 
 v1.13.0 支持 McGraw Hill 的 **Fill in the Blank Question** 文本填空。按附件的 `awd-probe` / `.fitb-fieldset` / `input.fitb-input` 结构识别，将句子中的空位替换为 `[Blank 1]`、`[Blank 2]` 后求解；同题多空按页面顺序返回和填写单词、短语或数字文本。通过原生 value setter 及 `input/change` 事件更新站点状态，全部写入且通过长度和原生输入限制校验后，才点击 Medium 并从反馈页继续 Next Question。只读、缺答案、空位数不匹配、超长、站点拒绝写入或等待期间换题时停止该题提交。
 
@@ -65,6 +93,36 @@ v1.14.4 修复 Connect 翻页后误报「点了Next但页面没有反应」。�
 v1.14.5 修复 Connect 金额已填入但校验误判：读取数字单元格时排除 `.currencySymbol` 装饰、识别合法千分位及负数显示格式，再按实际数值比较；如模型返回 `5`，显示 `$5.00` 也能通过校验。模型回复本身仍必须是纯数字，错误数值、只有货币符号或混杂文字不会放行。编辑器提交后最多等待1.5秒完成显示更新，翻页前再核对。跨iframe排序先比较外层iframe在页面中的位置，自动填写模式按a、b顺序完成求解和保存后再处理下一项，避免跨文档随机顺序或较快的后项回复抢先操作；Connect自动填写不使用并发请求设置，高亮模式仍可并行。
 
 v1.14.6 修复 Connect 外层题图没有发送给 iframe 内小题的问题。将同一个 `.worksheet__main` 中的图表关联到其中每个作答项，保留各项行标签；排除隐藏图片、导航、侧栏、朗读图标和加载图。图表进入各项hash，换图后旧答案不能继续填写或翻页。同图编码复用；原图读取403后，已验证的题图裁剪也可供后续小题复用，滚动到图表下方时无需重复截图。图片读取失败仍停止该项，不退回纯文字猜答。本次文件名为Question 12，实际保存的是截图中的第23题，测试使用附件的外层题干、三个表格DOM和原始 `E2-45.jpg`，模型回复和保存事件为本地模拟。
+
+v1.14.7 修复 Connect 第27题误报「无法从模型回复中解析出选项」：包含作答 iframe 的 `a.` / `d.` 小问列表不再被当成额外选择题。按真实控件识别1个下拉项和5个数字格，每项保留外层完整情境、五行表格数据及对应行标签，避免发出只有 `Required:` 的伪题请求。普通字母选择题仍正常识别。使用附件提取的可见DOM验证扫描、高亮、填写和全部保存后Next；候选、模型回复和站点保存事件为本地模拟。
+
+v1.14.8 修复 Connect 第28题图片选择题遗漏题干：原生 `.answers-wrap.multiple-choice` 从同级且紧邻的 `.question-wrap` 读取完整题干、销售数据表及作图要求，避免把 `Multiple Choice` 题型标题当成问题。题干图与选项图分别标为 `Question image`、`Option A/B/C image`，表格数据变化会使答案hash失效；不读取隐藏内容或选项后的反馈。同页多个题干/选项区域各自关联，题干尚未加载时明确报缺失并停止请求与翻页。使用附件可见DOM和三张原始JPEG连通检测、编码、后台图文请求和作答流程，模型回复为本地模拟，未验证真实模型答题准确率。
+
+v1.14.9 修复 Connect 第29题最后一个下拉项误报「行标签缺失」：没有 `headers` 的双列表格，若同一行只有一个作答格，且其左侧是唯一可见、只读的 `.rowHeader`，使用该静态标题作为行标签；保持真实下拉候选及外层图表关联。不从已填写值、隐藏标题或其他行猜测标签；显式指定但失效的 `headers`、缺标签或多列歧义结构仍标记不完整并阻止翻页。附件前三项已填写数字保持原值，最后一项通过站点菜单保存并校验后才允许Next。
+
+v1.15.4 适配 McGraw Hill Multiple Select 保存页的推进流程：提交前仍由 `awd-confidence-buttons` 的 Medium 提交；提交后保留并禁用的选择题属于反馈状态，等待真实下一题按钮出现。在 `awd-navigation-bar` 的题目按钮栏中支持原有 **Next Question**，以及实际 `awd-next-button > button.next-button` 的 **Next / Continue**；下一题优先于尚未移除的禁用置信度按钮。按钮禁用时等待站点正常解锁，不启用或绕过；Reading、Exit、Previous、Complete Assignment及普通导航不作为下一题。
+
+v1.15.5 使用实际 `Answer Mode: Your Answer Correct` 反馈附件修复“已提交/只读测验页面”误判：站点单题反馈同样使用 `.awd-probe-mode-studentReview`。现在以可见的题目按钮栏判断仍处于逐题流程，提交后或手动从反馈页开始均可点击实际Next；按钮稍后出现时等待，不把禁用反馈选项重新交给模型。没有题目按钮栏的只读结果页仍停止，仅高亮和仅选中模式不点击Next。等待期间Esc可中断。
+
+v1.15.6 使用实际“mean 36.1，median/mode 36”的填空附件修复Next后的识别衔接：该题本身能按单空文本题提取，但自适应练习再次出现同内容题时，旧hash去重可能跳过填写，继而误等仍禁用的Medium。现在每次点击McGraw题目Next后单独等待新的testing题目：根据公开的probe标识、题干、模式及实际控件确认轮次变化，待题干、空位和可填写状态稳定后才作答；确认后仅解除当前题的去重，同题仍可复用模型答案缓存。复用输入框、重复题及题干/控件分批更新均纳入检查。Next无响应、控件未就绪或Esc取消时停止，不重复点Next、不提交空白。该附件未写type的输入框仍按浏览器默认文本框处理，并保留完整数值题干和50字符限制。
+
+同一导航流程兼容已有 McGraw Hill `.fitb-fieldset .prompt input.fitb-input` 单空与多空：保留空位顺序，填写并通过全部输入校验后才提交与翻页。多选题和反馈页使用本次两份实际附件；Next/Continue其它文字变体按附件站点脚本的公开按钮组件结构构建，填空流程复用此前实际填空附件。题目请求、按钮延迟出现和站点保存事件均为本地模拟，不代表已在真实课程或真实模型上验证。自动翻页请使用「自动选中 / 填写并提交 / 翻页」模式；截屏模式继续只显示答案。
+
+v1.15.7 修复题图403后截图兜底误报「标签页已切换或跳转」：通过消息的 `documentId` 在原文档读取实时地址并核对活动标签页，不再要求SPA当前地址等于消息发送者的旧地址。截图前后仍检查同一文档、路由、题图、视口与遮挡；真实导航、后台标签页及截图期间变化继续拒绝。缺少 `documentId` 的浏览器保留严格URL校验。整页截屏模式共用此修复。附件中的空MHE Reader阅读器iframe不再尝试提交/下一题或覆盖主页面进度，包含真实题目的iframe仍可作答。使用本次分布图附件的原始JPEG和可见DOM验证403→裁剪→模型图文请求→选中D→Medium→Next；截图API、模型和站点保存事件均为本地模拟，尚未验证真实课程会话。
+
+v1.15.8 区分模型主动留空与回复格式错误：合法JSON中的 `answers: []` 显示「模型暂不作答」及模型原因（最多300字符），不再误报「无法从模型回复中解析出选项」并截断原始JSON。拒答不缓存、不自动重试、不选中或提交，仍停止等待手动处理；缺字段或返回不存在的选项继续报告解析失败。单选提示词明确要求：若题干和选项不足以唯一支持一个答案，应留空而非猜测。本次箱线图附件提取完整且没有图片；仅说中位数不居中，未说明靠近哪侧，不能据此唯一选择正偏或负偏。通过附件可见DOM与模拟模型回复验证；没有修改站点题目或假定标准答案。
+
+v1.15.9 修复连续点击「开始」时异步初始化可能建立多个会话的问题；初始化完成前只保留一个启动流程，期间停止或按Esc后，迟到的设置/会话回复不再启动作答。无题目且无真实推进入口的辅助iframe最多安静等待3秒，仍未出现题目则退出，不转发「找不到提交/下一题」或覆盖主页面状态；延迟出现的题目仍可作答。已参与答题的刷新续跑frame保留结束页清理，避免残留会话。此修复处理重复启动与无关iframe日志；条件不足题目的模型留空行为保持不变。
+
+v1.15.10 修复题图403后误报「取消页面捏合缩放」：Chromium可能返回接近1的浮点缩放值，原先严格 `scale === 1` 会误拦截。现在容忍极小误差，并在稳定的实际缩放下按可视视口偏移、缩放比例和截图像素裁剪完整题图；保留滚动条坐标换算。整页截图的面板遮罩也使用相同的坐标关系，等待模型期间视口缩放/平移变化会丢弃旧结果。不可见、非顶层、无效视口分别给出准确原因，截屏期间换题、缩放、移动或题图不完整/被遮挡仍停止。坐标关系依据 [Chrome Visual Viewport API](https://developer.chrome.com/blog/visual-viewport-api)。本次散点图附件验证近1浮点误差下403→裁剪→图文求解→C→Medium→Next；另在独立无头Chrome中使用真实150%捏合缩放与原生PNG截图验证裁剪尺寸、绿色散点和题外像素排除。模型和课程保存事件为本地模拟，未在真实课程接口作答。
+
+v1.15.11 修复 Connect 第13题 Private 年变化率的请求缺少列标签：附件的Private数字格 `headers` 指到了一个存在但空白的分隔标题格，旧逻辑只发出了「Annual rate of change」。现在对同一行多个作答格、且带实际列标题的表格，按HTML逻辑列位置（包含colspan/rowspan）关联可见、只读的行标题和列标题；分别发送「Annual rate of change Public」与「Annual rate of change Private」。已有且正确的Public 1.88保持不变，Private按模型结果保存并校验，结论下拉也成功后才允许Next。列标题进入题目hash；缺失/隐藏/重复标题、无法唯一映射、失效headers或与非空表头冲突均标记不完整，不从ARIA中的旧描述、已有答案或隐藏内容猜测。附件DOM验证Public 1.88、Private 3.37和higher，模型及课程保存事件为本地模拟。
+
+v1.15.12 修复 Connect 第22题离群条件的上界数字格误报「行标签缺失」：附件同一行的四空句子中，最后一个 `.responseCell.isN` 缺少 `aria-element`。现在仅当该行有已知的带标记下拉与数字格、其余部分为可见只读连接词、填写类型均受支持且目标没有显式headers时，将该数字格纳入同一句子的四个 `[Blank N]`，指定只回答第四空。保留共同箱线图、独立数字协议、负数括号格式校验和全部十项成功后才能Next的检查。普通无标签表格、缺失headers引用、没有已知同组控件或隐藏连接词仍不兜底猜测。使用附件六个可见表格和原始箱线图验证：前三空保持Less、(375)、more，上界填写1425，其余已有正确项保持原值；模型与课程保存事件为本地模拟。
+
+v1.15.13 修复空正文/长度截断的接口处理：普通题目输出上限由700提高到4096 tokens；先检查 `finish_reason`，明确为 `length` 时最多将当前输出上限翻倍重试两次，硬上限16384，保留已协商的 `max_tokens` / `max_completion_tokens` 字段和原模型、消息及参数降级结果。截断回复即使看似完整JSON也不解析、缓存或填写。普通空正文不盲目重试，显示停止原因和可用的completion/reasoning token数量；refusal、过滤、工具调用单独提示，不把推理字段或工具参数当答案，也不再向面板输出原始响应包。兼容接口的text内容块仅取最终文字。依据 [OpenAI Docs 的 Chat Completions 参数与停止原因说明](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)及[推理令牌说明](https://developers.openai.com/api/docs/guides/reasoning)：输出上限包含推理消耗，可能在可见答案产生前耗尽。本次截图没有完整停止原因，因此长度截断属于待兼容的可能原因，未断言真实接口一定因此失败。Question 25原HTML路径当前不存在，测试按截图可见题干及15组数据重建；独立计算相关系数0.35511561286073146，保留两位小数为0.36。接口和课程保存事件均为本地模拟。
+
+v1.15.14 适配 Connect 第30题原生 **Check All That Apply**：与已有单选相同，从紧邻的 `.question-wrap` 读取完整题干、全选要求及箱线图，作为一道六选项multi题请求；不再退化为仅有「Check All That Apply」的题干并漏图。自动选中模式按模型目标集合勾选、移除多余勾选，并核对全部checkbox；翻页等待期间状态改变也阻止Next。原生选择题沿用Connect的Next识别，排除整份Submit/Check my work；从表格转到原生题时等待旧iframe作答格移除，避免把新题和旧控件混合。每次运行与停止更新运行代次，题目控件在请求前、回复后重新核对；手动换题时丢弃旧回复并停止剩余旧题队列，旧请求迟到也不能停止后来新启动的流程。使用附件原始六选项DOM和箱线图、本地B/C/E模拟回复验证；未在真实课程接口作答。
 
 置信度低于 0.5 的显示橙色框，面板里也会标出来。
 
@@ -151,22 +209,53 @@ __MCQ_DEBUG__.findAdvanceButton(null)
 
 ## 测试
 
+`connect-aquarium-test.html` 的23项检查使用第16题原始题干、四个iframe表格及保存的c/d颠倒值，验证四个目标、所有鱼类数量、3位小数要求、交集/并集与误导性行标签的优先级、四项独立请求和缓存、扫描/高亮不修改、原生编辑器修正颠倒值、保留已正确字段、拒答/保存失败/提交前清空/旧题回复拦截及仅Next一次。通过枚举给定鱼类计数独立验证0.571/0.429/0.257/0.743，模型及站点事件仍为本地模拟，不验证真实模型准确率。运行 `node test/run-browser-tests.js connect-aquarium-test.html`；用 `python test/extract-connect-table-fixture.py <保存HTML路径> connect-aquarium` 重新提取公开DOM。
+
+`connect-tax-opinions-test.html` 的28项检查使用第7题原始外层题干和三个iframe表格，覆盖重复Probability标签的小问关联、完整共享情境及舍入说明、不同hash、同ID跨frame隔离、扫描/高亮、保留已有4、按目标保存不同回复、拒答或保存失败拦截、提交前清空、旧题回复、换序及隐藏内容、缺失/歧义小问保护、全部验证后仅Next一次。模型和站点保存事件为模拟，测试值仅用于验证字段映射，不代表真实模型准确率。运行 `node test/run-browser-tests.js connect-tax-opinions-test.html`；用 `python test/extract-connect-table-fixture.py <保存HTML路径> connect-tax-opinions` 重新提取附件的公开DOM。
+
+`background-numeric-abstention-test.js` 的25项断言覆盖截图的显式null拒答、原因显示、置信度、无缓存/无自动重试、手动重试、固定总体与顺序条件提示、旧缓存隔离、代码围栏、冲突字段优先级、格式错误与0/1合法数值。`connect-routes-abstention-test.html` 的14项检查使用本次五城市题的真实外层题干与iframe数字表格，连通后台和求解器，验证拒答或格式错误不操作单元格、面板手动重试、高亮、仅保存及保存后Next。模型与站点保存事件为模拟，固定回复1仅用于验证协议及交互，不验证真实模型答题准确率。运行 `node test/background-numeric-abstention-test.js` 和 `node test/run-browser-tests.js connect-routes-abstention-test.html`；原DOM由 `python test/extract-connect-table-fixture.py <保存HTML路径> connect-routes` 提取。
+
+`mcgraw-math-choice-test.html` 提供23项检查，使用本次乘法原理题的真实可见DOM，验证四个数学选项、MathJax幂结构、完整模型请求、公式变化使缓存失效、扫描/高亮/仅选择、B→Medium→反馈Next、拒答保护与旧题回复拦截，并覆盖HTML上下标、MathML嵌套幂/分式/根式、无文字的CHTML字形和辅助树去重。模型与课程事件为本地模拟；运行 `node test/run-browser-tests.js mcgraw-math-choice-test.html`。
+
+`mcgraw-matching-test.html` 提供29项检查，覆盖本次附件的四行概率配对、完整候选、扫描、高亮快捷键、原生拖拽及控件重建、hash稳定、仅填写、Medium→反馈→Next、拒绝/取消拖拽、重复答案、提交前清空、迟到回复、换题、Esc、结构缺失及只读保护。模型与站点事件为模拟，不代表实际接口或课程验证。运行 `node test/run-browser-tests.js mcgraw-matching-test.html`；使用 `python test/extract-mcgraw-matching-fixture.py <保存HTML路径>` 重新提取公开题目和导航，不复制站点脚本或账户数据。
+
 `test/` 下的网页自测可用浏览器直接打开 HTML；后台测试和原生GET/POST导航测试用 Node 运行，全绿为通过。全部使用模拟模型回复，不会发送真实API请求，也不代表真实模型答题准确率：
+
+- `connect-newspaper-multi-test.html` —— 17项检查，使用第30题原始多选DOM及箱线图，验证完整题干/图像、六选项multi协议、高亮、精确勾选BCE并清除AF误勾、失败/临时误勾/Esc时不Next、缺题干拦截、旧iframe队列及迟到回复隔离、有效答案校验后仅Next一次。模型回复与站点事件为模拟。
+- `background-completion-test.js` —— 19项断言，验证长度截断的有限扩容恢复、最大预算、原模型/消息不变、截断JSON/字母不作答、仅有效答案缓存、空正文诊断、refusal/过滤/工具调用/text块兼容、原始推理内容不泄露，以及参数协商和截屏协议兼容。运行 `node test/background-completion-test.js`；全部接口响应为模拟。
+- `connect-correlation-completion-test.html` —— 10项检查，按第25题截图重建可见题干、15组数据和数字格，独立计算0.36，验证持续截断或普通空正文时不填写/翻页、截断恢复后只保存一次0.36并Next一次。原HTML路径不可用，非原DOM验证；接口和站点事件为模拟。
+- `connect-outlier-sentence-test.html` —— 18项检查，使用第22题六个原始可见表格和箱线图，验证十项完整识别、缺aria-element的数字格作为第四空、共享图文请求、高亮不修改、仅填写1425且保留九项、括号负数校验、hash稳定、结构不足/失效headers/隐藏连接词拦截，以及保存失败或提交前清空上界时阻止Next。通过实时Chrome运行器执行；模型及课程事件为本地模拟。
+- `connect-tuition-columns-test.html` —— 21项检查，使用本次第13题可见题干及两个原始表格，验证Private错指空表头的修复、Public/Private独立请求、保留Public已有正确值、只编辑Private、higher结论、hash随标题变化、隐藏/冲突/重复/缺失标题拦截、colspan/rowspan映射、保存失败不翻页及全部校验后仅Next一次。模型及保存事件为本地模拟。
+- `background-abstention-test.js` 验证明确留空、复核范围及次数、复核答案校验、持续留空的原因、格式错误和答案缓存。
+- `mcgraw-boxplot-abstention-test.html` 使用保存页的箱线图题和方差题，覆盖信息不足时暂停、复核选中唯一选项、缓存复用、Medium 提交及 Next Question。模型和课程事件为本地模拟。
+- `background-screenshot-test.js` —— 50项断言，验证简短与分步解答的缓存隔离、多题长步骤、无效步骤拒绝、顶层可见标签页截屏、近1浮点/稳定实际缩放、无效缩放、文档绑定及SPA旧消息URL、真实导航/路由变化/缺少documentId拦截、视口变化和权限失败、图文请求、缓存隔离、截图不持久保存、填空答案协议及无效回复和超限截图拒绝。运行 `node test/background-screenshot-test.js`，截图API与模型均为本地模拟。
+- `mcgraw-distribution-vision-test.html` —— 本次附件的可见单选DOM及原始分布图，验证403后的图像裁剪包含绿色曲线、排除题外像素，并完成D选项、Medium提交和延迟出现的Next；模型及截图API为本地模拟。
+- `mcgraw-scatter-vision-test.html` —— 12项检查，使用本次房价/上市天数散点图附件，复现近1浮点比例误报并验证403后的完整作答流程；通过实时运行器在独立Chrome中设置真实150%捏合缩放、捕获原生PNG，核对裁剪尺寸和散点像素。模型回复和课程事件为本地模拟；不操作用户浏览器。
+- `mcgraw-reader-frame-test.html` —— 7项检查，验证空教材阅读器及其它空iframe不启动、不覆盖进度或清理主页面会话，等待结束仍保持安静；普通作答iframe、含题目的阅读器框架及延迟载入题目的iframe仍可求解和选中。
+- `screenshot-mode-test.html` —— 36项断言，验证步骤开关切换、过期回复丢弃、分题展示与折叠、手动启动后自动截屏且面板常显、同画面去重、同题节点/时间/状态不变、识别期间及加载过渡保留当前答案、新题替换旧结果、实时画面、单空/多空填空显示及不写入、错误清除旧答案、模型请求串行、Esc/关闭/失败停止、视口移动丢弃旧结果和缺Key保护；使用实时Chrome运行器，截图及模型为本地模拟，未验证实际模型准确率。
+- `screenshot-panel-mask-test.html` —— 10项断言，使用真实PNG与浏览器图像编码验证近1浮点比例、2倍像素密度及实际缩放/偏移下的面板和阴影遮罩、题目像素保持、面板始终可见、仅答案变化不影响摘要、隐藏时不误遮罩，以及截屏时视口偏移变化拦截；截图API为本地模拟。
+- `popup-screenshot-test.html` —— 12项断言，加载实际弹窗HTML、CSS和脚本，验证步骤开关的显示与保存、模式切换、旧设置补齐默认值、截屏间隔限制、说明文字和启动入口；Chrome扩展API为本地模拟。
 
 - `detector-test.html` —— 检测器的 15 条断言（含 Sage Vantage 的真实 True/False 结构、干扰项排除和题干清洁度）
 - `flow-test.html` —— 一页一题的完整流程，7 条断言。内置假的 quiz 引擎（禁用的提交按钮、对错反馈中间页、网络延迟）和假的 `chrome` API，不需要 API Key，不发任何网络请求
 - `sage-flow-test.html` —— 附件页面的交互回归，13 条断言。验证 `aria-labelledby` 题干、隐藏 radio、`btn-disabled` 解锁、提交按钮点击和无超时推进
 - `mcgraw-confidence-test.html` —— 使用本次 McGraw Hill 网页提取的题目及底部提交 DOM，验证四选项多选扫描、Medium 提交识别、禁用等待、导航干扰排除、同名按钮不误匹配、完整选中后提交，以及仅选中/仅高亮不提交。`mcgraw-confidence-fixture.html` 不包含原网页的脚本、启动表单或用户数据；站点异步解锁与跳题使用本地模拟。
 - `mcgraw-navigation-test.html` —— 用原附件的底部导航组件结构和反馈页截图构建本地状态机，验证 Medium → 反馈 → Next Question → 新题的连续推进、停在反馈页后重新推进、禁用等待和导航干扰排除。反馈页未提供完整 HTML，按钮文字与反馈内容按截图构建。
+- `mcgraw-current-flow-test.html` —— 25项断言，使用本次多选附件提取的 `mcgraw-current-question-fixture.html`，验证原题和4选项、Medium提交、实际组件Next Question/Next/Continue、禁用等待、只读扫描及studentReview停止、排除整份作业提交/阅读/普通导航，以及多选→禁用反馈→单空/多空填写→Next。填空来自已有真实fixture，下一题组件来自附件站点脚本的公开模板；不加载站点脚本或账户数据，模型与异步保存事件为本地模拟。可用 `python test/extract-mcgraw-current-fixture.py <保存HTML路径>`重新提取当前多选题与导航DOM。
+- `mcgraw-answer-feedback-test.html` —— 19项断言，使用实际反馈页提取的 `mcgraw-answer-correct-fixture.html`，验证studentReview与禁用选项/选中状态、实际Next定位、反馈等待不结束/不改答案、从反馈页开始进入填空、延后或禁用Next等待、Esc、错误反馈变体、Medium→实际反馈→Next连续推进、非提交模式不翻页，以及无题目按钮栏的结果页停止和不点击Complete Assignment。模型和页面跳转为本地模拟；可用 `python test/extract-mcgraw-current-fixture.py <反馈HTML路径> mcgraw-answer-correct-fixture.html`重新提取，保留公开DOM与checked状态，不复制账户信息或站点脚本。
 - `mcgraw-fill-blank-test.html` —— 使用本次填空附件提取的 `mcgraw-fill-blank-fixture.html`，验证实际单空题、多空扩展、扫描与hash稳定、原生setter和事件、高亮及快捷键、只读/无效答案/站点拒绝写入/换题/Esc拦截，以及填写 → Medium → 保留禁用字段的反馈页 → Next Question 连续推进。
+- `mcgraw-fill-transition-test.html` —— 14项断言，使用最新填空附件提取的 `mcgraw-distribution-fill-fixture.html`，验证完整36.1/36题干、默认文本输入框、空位及长度限制、扫描/原生填写/高亮，以及已完成hash的同内容新轮次、复用控件、暂留旧题干/分批更新、仅清除当前题去重、Next无响应和Esc停止。以实际反馈fixture连接Next事件，页面异步更新和模型答案为本地模拟；不验证真实模型对该统计题的答案准确率。提取命令：`python test/extract-mcgraw-current-fixture.py <填空HTML路径> mcgraw-distribution-fill-fixture.html`。
 - `mcgraw-vision-test.html` —— 17 项断言，使用本次 Multiple Choice 附件提取的 `mcgraw-vision-fixture.html` 和原始直方图 JPEG，验证左侧图表关联、实际PNG编码、solver图文请求、选项字母映射、图片隔离与hash变化、损坏图阻止作答，以及选择 → Medium → Next Question。模型回复和反馈跳题使用本地模拟。
 - `connect-shared-chart-test.html` —— 23项断言，使用附件第23题的外层题干、三个独立iframe表格和原始饼图，验证每项请求携带实际PNG、共享图只编码一次、逐项行标签、扫描/高亮不写入、无关图片隔离、换图使hash失效、403裁剪复用、损坏图阻止请求，以及全部校验通过后Next。模型、候选读取与保存事件为本地模拟，未连接真实课程或模型接口。`extract-connect-chart-fixture.py <保存网页路径>`只提取题干、表格与图片，生成 `connect-chart-worksheet-fixture.html`、三个 `connect-chart-part-*-fixture.html` 和JPEG；测试页的标记区保留该外层题干并加入无关图片以验证排除规则。
 - `vision-capture-fallback-test.html` —— 模拟已显示的跨域图片、canvas污染和两次HTTP403，连通检测器、编码器、后台及求解流程，验证裁剪像素和2倍缩放、题图外像素不发送、切页/遮挡/离屏/换图保护、权限失败、Esc取消和模型拒答。浏览器截图API用合成视口替代，PNG裁剪使用真实浏览器实现；未连接真实课程接口。该测试通过 `run-browser-tests.js` 自动选择实时Chrome运行器 `run-real-time-test.js`，避免虚拟时间提前结束原生PNG编码；需要Node 22或更新版本。
+- `connect-row-label-test.html` —— 22项断言，使用Question 29附件的可见题干、四个iframe表格和原始医院图表，验证缺headers下拉框的同排行标题、三个已填数字保持不变、四项图文请求、扫描/高亮零点击、菜单保存、hash稳定、隐藏/缺失/歧义标题及保存失败拦截，以及全部成功后仅点Next。候选、模型回复和站点保存事件均为本地模拟，不代表模型答题准确率。`extract-connect-table-fixture.py <保存网页路径> connect-hospital`生成独立的四个表格fixture、外层题干及图表，不覆盖第27题fixture，也不复制站点脚本、账户数据或隐藏工具状态。
+- `connect-choice-vision-test.html` —— 24项断言，使用Question 28附件的可见题干、六行销售表与三张JPEG，验证完整题干和表格数据、A/B/C图片标签、真实PNG编码及后台图文协议、扫描/高亮不点击、模拟回复与实际选项映射、hash随表格变化、隐藏/反馈排除、同页两题隔离、缺题干或损坏图片时拦截，以及成功选择后仅点Next。模型回复为本地桩，不代表选项B是实际题目的答案。`extract-connect-choice-fixture.py <保存网页路径>`仅提取题干、表格、原生选择控件和引用图片，不复制站点脚本或账户信息。此图像测试使用实时Chrome运行器，避免虚拟时间提前结束原生图片编码。
+- `connect-subquestions-test.html` —— 18项断言，使用Question 27附件的外层表格和两个iframe内可见DOM，复现并防止a/d小问被误识别成额外选择题；验证六个真实控件、完整题干和表格数据、普通字母题兼容、高亮/填写、hash稳定、保存失败阻止Next及全部保存后进入新题。候选、模型回复和保存事件为本地模拟，不代表真实模型答题准确率。`extract-connect-table-fixture.py <保存网页路径>`仅提取可见题干与表格，不复制站点脚本、账户信息或隐藏工具状态。
 - `connect-sheet-test.html` —— 使用本次附件 `atinit.html` 提取的 `connect-sheet-fixture.html`，验证六行描述与类别识别、外层统一处理iframe、扫描/高亮与iframe快捷键、共享菜单及浮动按钮的逐行选择、保存拒绝/缺描述/不同dropdownid/缺候选/只读/Esc处理，以及全部成功后仅点Next。测试菜单事件和模型回复为本地模拟，未对真实作业提交；fixture不包含隐藏工具状态、解答或账户令牌。
 - `connect-no-open-test.html` —— 连通真实后台读取函数、检测器和高亮流程，在不存在菜单DOM时模拟站点的候选数组，验证零点击识别、HTML/空占位处理、按控件隔离、候选更新、缺失/重复数据处理，以及截图中的a/b多iframe情境和相同单元格ID隔离。MAIN执行环境和站点数据接口为本地桩，不访问实际课程。
 - `connect-sentence-test.html` —— 26 项断言，使用第12题原附件提取的 `connect-sentence-fixture.html`，验证无headers的完整句子、下拉和数字两空、空位与百分号位置、零点击扫描/高亮、原生编辑器事件、两空保存后Next，以及数字格式错误、无编辑器、保存失败或等待中被清空时的拦截。模型及站点编辑保存事件为本地模拟，未对真实作业提交。
 - `connect-rendered-options-test.html` —— 使用本次实际Question 13保存页的两个iframe DOM，以及 `connect-label-renderers.js` 中从附件脚本提取的真实文字渲染函数，验证变量候选解析、零点击扫描、高亮、菜单点击保存、缺失变量/渲染器未就绪拦截、合法0与HTML实体变量，以及四个空完成后Next。候选数组、变量映射、模型回复及保存事件为本地模拟；不载入隐藏工具状态或实际课程接口。
-- `connect-navigation-test.html` —— 17 项断言，按截图的15题→16题和既有Connect结构构建本地流程，验证Next按钮复用、URL先变/旧iframe暂留/控件延迟初始化、两题连续填写、原位复用、同文字新文档、真正无变化或加载超时及Esc取消。`connect-classes-fixture.html` 是截图及既有结构构建的Classes单元格，不是第16题完整HTML；模型及保存事件为本地模拟。
+- `connect-navigation-test.html` —— 20 项断言，按截图的15题→16题和既有Connect结构构建本地流程，验证Next按钮复用、URL先变/旧iframe暂留/控件延迟初始化、两题连续填写、原位复用、同文字新文档、真正无变化或加载超时及Esc取消；另验证表格转到第30题原生多选时等待旧iframe作答格移除，只返回新多选和图像，不重复Next或请求旧题。`connect-classes-fixture.html` 是截图及既有结构构建的Classes单元格，不是第16题完整HTML；模型及保存事件为本地模拟。
 - `connect-currency-test.html` —— 20 项断言，按第17题截图的两个iframe及既有Connect结构验证a/b排序、先保存Classes再处理Class interval、货币符号/小数/千分位/负数/0/延迟格式化校验、错误金额和无效模型回复拒绝、翻页前重检及正确金额后继续Next。未获得第17题完整HTML，格式化保存使用本地事件模拟。
 - `background-text-test.js` —— 25 项断言，验证文本填空独立 `values` JSON 协议、按序多空、短语/中文/数字文本、空答案/错误数量/超长拒绝、缓存及既有选择题和数字题协议兼容。
 - `reload-resume-test.html` —— Submit / Next 每次都销毁并重建页面，验证已答 hash 落盘、反馈页自动 Next、刷新后续跑和最终会话清理
@@ -182,6 +271,7 @@ __MCQ_DEBUG__.findAdvanceButton(null)
 - `canvas-readonly-highlight-test.html` —— 20 条断言。使用Practice Quiz 2实际附件提取的10题DOM和公开正确答案标记，验证无API Key的回顾页高亮、截图第4题D、松键隐藏、保持禁用与原答案、错误选中不等于正确答案、未公开答案不高亮及只读多选。提取命令可使用 `extract-canvas-fixture.py <html路径> canvas-market-review-fixture.html --review-markers`。
 - `get-started-server-test.js` —— 24 条断言。运行 `node test/get-started-server-test.js`，启动本地测试HTTP服务和独立的无头Chrome。使用附件入口的 `sage-start-fixture.html` 结构，执行真实表单POST并跳转到题目页，验证三种模式自动进入、入口前会话落盘、跳转后续跑、题目POST、仅选中不提交、快捷键不选中不提交且隐藏窗口、验证字段保留和不误点导航。另验证 In Review → Chapter Quiz 的真实GET跳转后继续 Get Started 和答题，不重做活动、不回到上一节。所有题目回复均为本地桩；可通过 `MAS_TEST_CHROME` 指定Chrome可执行文件。
 - `sage-matching-test.html` —— 30 条断言。使用 Chapter 4 Quiz Question 3 实际附件中的四行配对DOM，验证题干和类别映射、逐行不同选项值、哈希稳定、快捷键文字提示与隐藏、只读扫描、原生select受控填写及事件、全行填写后提交、多个答案/缺失描述/重复值/选中被回退时阻止提交。`extract-sage-matching-fixture.py <附件HTML路径>` 只提取不含请求令牌的fieldset到 `sage-matching-fixture.html`。
+- `sage-ordering-test.html` —— 29 条断言。使用 Knowledge Check 9.1 Question 5 附件的三个真实排序下拉框，验证排序方向、独立位置及hash、原始候选值、扫描与快捷键高亮、自动填写和原生事件、全部填写后提交、只读保护、重复答案/缺失位置/站点回退阻止提交，以及 Submit→本地反馈→Next→下一题。模型与站点保存/反馈使用本地模拟，未验证实际课程提交或模型准确率；`python test/extract-sage-ordering-fixture.py <附件HTML路径>` 只提取公开fieldset，不复制账户信息或站点脚本。
 - `chapter-quiz-navigation-test.html` —— 16 条断言。使用 Ch.7 In Review 附件提取的正文、活动、侧栏及无障碍链接，验证章末按钮优先级、长页面、侧栏兜底、返回方向过滤、不重做活动、题内提交优先、被拦截点击的href兜底及点击前会话保存。`extract-sage-chapter-quiz-fixture.py <附件HTML路径>` 只提取相关链接到 `sage-chapter-quiz-fixture.html`。
 - `canvas-one-pick-test.html` —— 38 条断言。验证Alt+Shift+W逐题选中、长按防重、缓存复用、单页17题顺序与完整题干、多选逐项勾选、结果页及缺失题过滤、数字题跳过、无效回复和缺Key不点击、忙碌防重、Esc/失焦取消、请求中换题/DOM重建校验、iframe局部选择、清除旧自动续跑及全程不提交。
 - `canvas-bulk-check-test.html` —— 20 条断言。101题压力场景验证顺序完成后一次核对全部、错选/漏选/多勾同时修正、缓存解析次数与局部失效、不重复模型调用、不改正确题、不滚动、不阻塞事件循环、拒绝修正时继续其余题、Esc中断和只读题保护。
